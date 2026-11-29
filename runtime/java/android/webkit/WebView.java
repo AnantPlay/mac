@@ -615,6 +615,14 @@ public class WebView extends android.widget.AbsoluteLayout
     /** AOSP: the ClassLoader used to load the WebView implementation's internal
      *  classes (apps use it to reflect into the provider). Here the WebView
      *  implementation is this framework, so it is this class's loader. */
+    /** androidx.webkit ProxyController (org.chromium.support_lib_glue.SupportLibReflectionUtil): every WebView's
+     *  requests go through this HTTP proxy, except to the named domains; host null = no proxy. */
+    public static void macapkSetProxyOverride(String host, int port, String[] bypassDomains) {
+        com.macapk.loader.NativeLog.i("webview", "proxy override " + (host == null ? "cleared" : host + ":" + port));
+        try { MacApkWebViewBridge.nativeSetProxy(host, port, bypassDomains); }
+        catch (UnsatisfiedLinkError e) { com.macapk.loader.NativeLog.w("webview", "proxy override: " + e); }
+    }
+
     public static ClassLoader getWebViewClassLoader() {
         return WebView.class.getClassLoader();
     }
@@ -1468,6 +1476,9 @@ public class WebView extends android.widget.AbsoluteLayout
     void macapkDispatchEvent(int what, String a, String b, String c, int i) {
         WebViewClient client = webViewClient;
         WebChromeClient chrome = webChromeClient;
+        if (RESOURCE_TRACE && what != MacApkWebViewBridge.EV_RESOURCE && what != MacApkWebViewBridge.EV_CONSOLE
+                && what != MacApkWebViewBridge.EV_PAGE_SCROLL)
+            com.macapk.loader.NativeLog.i("webview", "event " + what + " a=" + a + " b=" + b + " c=" + c + " i=" + i);
         switch (what) {
             case MacApkWebViewBridge.EV_PAGE_STARTED:
                 if (a != null) this.url = a;
@@ -1582,6 +1593,9 @@ public class WebView extends android.widget.AbsoluteLayout
             case MacApkWebViewBridge.EV_PAGE_SCROLL:
                 macapkApplyPageScroll(a);
                 break;
+            case MacApkWebViewBridge.EV_RESOURCE:
+                if (client != null && a != null) macapkReportRequest(client, a, b);
+                break;
             case MacApkWebViewBridge.EV_CONSOLE: {
                 // AOSP: WebChromeClient.onConsoleMessage(ConsoleMessage); when the
                 // app does not handle it, Chromium writes the message to logcat
@@ -1638,6 +1652,50 @@ public class WebView extends android.widget.AbsoluteLayout
             default:
                 break;
         }
+    }
+
+    /** MACAPK_WEBVIEW_RESOURCE_TRACE=1 (debug): log every request reported to shouldInterceptRequest. */
+    private static final boolean RESOURCE_TRACE = "1".equals(System.getenv("MACAPK_WEBVIEW_RESOURCE_TRACE"));
+    /** One thread for shouldInterceptRequest: Android calls it off the UI thread, and apps block in it. */
+    private static final java.util.concurrent.ExecutorService sInterceptThread =
+            java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "macapk-webview-intercept");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /** A request a frame made (EV_RESOURCE): the app's shouldInterceptRequest sees it, with the headers a browser
+     *  sends for it -- User-Agent, and Referer / Origin under the default referrer policy (the whole frame URL to the
+     *  same origin, only the origin to another). An app that hands the URL to its own player needs those to be let
+     *  in by the stream's server. The response the app returns is NOT used: see kWvResourceHookJS. */
+    private void macapkReportRequest(final WebViewClient client, final String reqUrl, final String frameUrl) {
+        final Map<String, String> headers = new HashMap<>();
+        try {
+            String ua = getSettings().getUserAgentString();
+            if (ua != null && !ua.isEmpty()) headers.put("User-Agent", ua);
+            Uri f = frameUrl != null ? Uri.parse(frameUrl) : null, r = Uri.parse(reqUrl);
+            if (f != null && f.getScheme() != null && f.getScheme().startsWith("http") && f.getAuthority() != null) {
+                String origin = f.getScheme() + "://" + f.getAuthority();
+                boolean same = origin.equalsIgnoreCase(r.getScheme() + "://" + r.getAuthority());
+                int hash = frameUrl.indexOf('#');
+                headers.put("Referer", same ? (hash < 0 ? frameUrl : frameUrl.substring(0, hash)) : origin + "/");
+                if (!same) headers.put("Origin", origin);
+            }
+        } catch (RuntimeException ignored) {}
+        if (RESOURCE_TRACE) com.macapk.loader.NativeLog.i("webview", "request " + reqUrl + " from " + frameUrl);
+        final Uri uri = Uri.parse(reqUrl);
+        final WebResourceRequest req = new WebResourceRequest() {
+            @Override public Uri getUrl() { return uri; }
+            @Override public boolean isForMainFrame() { return false; }
+            @Override public boolean isRedirect() { return false; }
+            @Override public boolean hasGesture() { return false; }
+            @Override public String getMethod() { return "GET"; }
+            @Override public Map<String, String> getRequestHeaders() { return headers; }
+        };
+        sInterceptThread.execute(() -> {
+            try { client.shouldInterceptRequest(WebView.this, req); }
+            catch (Throwable t) { com.macapk.loader.NativeLog.w("webview", "shouldInterceptRequest threw: " + t); }
+        });
     }
 
     private WebResourceRequest macapkMakeRequest(String reqUrl, String method,

@@ -406,6 +406,7 @@ target_link_libraries(macapk-runtime PRIVATE
     # Lives in the dyld shared cache, so nothing is bundled.
     compression
     "-framework AppKit"
+    "-framework Network"
     # UTType filters for the document picker's open/save panel (document_picker.mm).
     "-framework UniformTypeIdentifiers"
     "-framework Foundation"

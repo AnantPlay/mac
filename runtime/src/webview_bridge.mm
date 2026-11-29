@@ -87,6 +87,7 @@
 #import <MetalKit/MetalKit.h>
 #import <QuartzCore/QuartzCore.h>   // CACurrentMediaTime
 #import <WebKit/WebKit.h>
+#import <Network/Network.h>
 #import <objc/runtime.h>            // objc_getAssociatedObject: the host-kind tag (WvHostKind)
 #include <jni.h>
 
@@ -162,6 +163,7 @@ enum {
     EV_PAGE_SCROLL         = 17,  // a="scrollXpx,scrollYpx,contentHeightCss,pxPerCss"
     EV_HOST_LOST           = 18,  //  (the host view left the window; see WvHostFollowEnabled)
     EV_CONSOLE             = 19,  // a=message b=sourceUrl c=level("0".."4", ConsoleMessage.MessageLevel ordinal) i=line
+    EV_RESOURCE            = 20,  // a=request url b=the requesting frame's document url (kWvResourceHookJS)
 };
 
 // android.webkit.WebViewClient ERROR_* values (AOSP constants).
@@ -1307,8 +1309,15 @@ bool WvConsoleEnabled() {
 static NSString* const kWvConsoleHookJS =
     @"(function(){if(window.__macapkConsole)return;window.__macapkConsole=1;"
      "var H=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.macapkConsole;if(!H)return;"
-     "function fmt(v){if(typeof v==='string')return v;if(v instanceof Error)return String(v);"
-       "try{var j=JSON.stringify(v);if(j!==undefined&&typeof v==='object')return j;}catch(_){}return String(v);}"
+     // An object or function is named by its class and never converted by its own code: no toString(), no
+     // JSON.stringify (which reads its properties). Chromium's console message does not run page code either, and
+     // pages count on that: an anti-debugging script (disable-devtool) logs a function whose toString() and an
+     // element whose id getter mean "someone is inspecting me", and answers by sending the page to about:blank.
+     // Measured 2026-11-29 on movy.sx: the old formatting tripped both traps a second after the video started.
+     // A plain Error (toString not replaced) still reads as "Name: message".
+     "var OT=Object.prototype.toString,ET=Error.prototype.toString;"
+     "function fmt(v){var t=typeof v;if(t==='string')return v;if(v===null||(t!=='object'&&t!=='function'))return String(v);"
+       "try{var c=OT.call(v);if(c==='[object Error]'&&v.toString===ET)return ET.call(v);return c;}catch(_){return '[object]';}}"
      "function where(){var st=String((new Error()).stack||'').split('\\n'),k=0;"
        "for(;k<st.length;k++)if(st[k].indexOf('__macapkConsoleWrap')>=0)break;"
        "for(k++;k<st.length;k++){var m=/(\\S+?):(\\d+):\\d+$/.exec(st[k].replace(/^[^@]*@/,''));"
@@ -1370,6 +1379,67 @@ void WvInstallXhrDoneOnceScript(WKUserContentController* ucc) {
     [ucc addUserScript:us];
 }
 
+// ---- Resource requests reported to the app (AnantPlay, 2026-11-29) ----------
+// (MACAPK_WEBVIEW_RESOURCE_EVENTS, default ON; =0 installs nothing.)
+//
+// Android calls WebViewClient.shouldInterceptRequest for every request a page makes, in every frame. Nothing here
+// called it at all, and apps use it to SEE requests as much as to answer them: AnantPlay finds a page's video stream
+// by the .m3u8 / .mpd request going by and hands it to its own player, so on this runtime it waited on "Starting the
+// video..." for ever. WKWebView has no hook for http(s) requests, so each frame reports its own: fetch and
+// XMLHttpRequest when they are made, a media element's source when it starts loading, and everything else when the
+// resource timing entry arrives (after the response). Java then calls shouldInterceptRequest with the URL and the
+// headers a browser would send for it (WebView.macapkDispatchEvent, EV_RESOURCE).
+// ⚠ Seeing only: the response the app returns cannot be put in place of the real one, so an app that BLOCKS or
+// rewrites requests there (an ad blocker) does not block them here.
+static bool WvResourceEventsEnabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("MACAPK_WEBVIEW_RESOURCE_EVENTS");
+        return !(v && std::strcmp(v, "0") == 0);
+    }();
+    return on;
+}
+// ---- androidx.webkit ProxyController (AnantPlay, 2026-11-29) ----------------
+// The app's proxy override, on the data store every WebView here shares: an HTTP CONNECT proxy, which is what an
+// Android WebView makes of a "host:port" proxy rule. Main thread only. See SupportLibReflectionUtil.java.
+static NSString* g_proxy_host = nil;
+static int g_proxy_port = 0;
+static NSArray<NSString*>* g_proxy_bypass = nil;
+static void WvApplyProxy(WKWebsiteDataStore* store) {
+    if (!store) return;
+    if (@available(macOS 14.0, *)) {
+        if (!g_proxy_host.length || g_proxy_port <= 0) { store.proxyConfigurations = @[]; return; }
+        nw_endpoint_t ep = nw_endpoint_create_host(g_proxy_host.UTF8String,
+                                                   [NSString stringWithFormat:@"%d", g_proxy_port].UTF8String);
+        nw_proxy_config_t pc = nw_proxy_config_create_http_connect(ep, nil);
+        for (NSString* d in g_proxy_bypass) nw_proxy_config_add_excluded_domain(pc, d.UTF8String);
+        store.proxyConfigurations = @[pc];
+        std::fprintf(stderr, "[I] webview: data store proxy %s:%d (%lu domains direct)\n", g_proxy_host.UTF8String,
+                     g_proxy_port, (unsigned long)g_proxy_bypass.count);
+    }
+}
+
+static NSString* const kWvResourceHookJS =
+    @"(function(){if(window.__macapkRes)return;window.__macapkRes=1;"
+     "var H=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.macapkResource;if(!H)return;"
+     "var seen=new Set();"
+     "function rep(u){try{if(!u)return;u=new URL(String(u),location.href).href;"
+       "if(u.lastIndexOf('http',0)!==0||seen.has(u))return;if(seen.size>4000)seen.clear();seen.add(u);"
+       "H.postMessage([u,location.href]);}catch(_){}}"
+     "var of=window.fetch;if(typeof of==='function')window.fetch=function(r){"
+       "try{rep(r&&typeof r==='object'&&'url' in r?r.url:r);}catch(_){}return of.apply(this,arguments);};"
+     "var oo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){rep(u);return oo.apply(this,arguments);};"
+     "document.addEventListener('loadstart',function(e){var t=e.target;if(t&&t.currentSrc)rep(t.currentSrc);},true);"
+     "try{new PerformanceObserver(function(l){l.getEntries().forEach(function(e){rep(e.name);});})"
+       ".observe({type:'resource',buffered:true});}catch(_){}"
+     "})();";
+void WvInstallResourceScript(WKUserContentController* ucc) {
+    if (!WvResourceEventsEnabled() || !ucc) return;
+    WKUserScript* us = [[WKUserScript alloc] initWithSource:kWvResourceHookJS
+                                              injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                           forMainFrameOnly:NO];
+    [ucc addUserScript:us];
+}
+
 void WvInstallConsoleScript(WKUserContentController* ucc) {
     if (!WvConsoleEnabled() || !ucc) return;
     WKUserScript* us = [[WKUserScript alloc] initWithSource:kWvConsoleHookJS
@@ -1415,6 +1485,7 @@ WKWebsiteDataStore* EnsureDataStore(NSString* pkg) {
     } else {
         g_data_store = [WKWebsiteDataStore defaultDataStore];
     }
+    WvApplyProxy(g_data_store);
     g_data_store_pkg = pkg;
     std::fprintf(stderr, "[I] webview: data store ready pkg=%s uuid=%s\n",
                  pkg.UTF8String, ident.UUIDString.UTF8String);
@@ -1847,6 +1918,14 @@ void ApplyAllFrames() {
                          WvFlatten(WvGuestUrl((NSString*)m[4]), 1500).UTF8String);
         PostEvent(self.viewId, EV_CONSOLE, (NSString*)m[1], (NSString*)m[2],
                   [NSString stringWithFormat:@"%d", level], [m[3] intValue]);
+        return;
+    }
+    if ([message.name isEqualToString:@"macapkResource"]) {
+        // [url, frame url] from kWvResourceHookJS; any page script can post here.
+        NSArray* m = [message.body isKindOfClass:[NSArray class]] ? (NSArray*)message.body : nil;
+        if (m.count < 2 || ![m[0] isKindOfClass:[NSString class]] || ![m[1] isKindOfClass:[NSString class]]
+            || [(NSString*)m[0] length] > 8192) return;
+        PostEvent(self.viewId, EV_RESOURCE, (NSString*)m[0], (NSString*)m[1], @"", 0);
         return;
     }
     if (![message.name isEqualToString:@"macapkScroll"]) return;
@@ -2582,6 +2661,14 @@ void JNICALL NativeCreate(JNIEnv* env, jclass, jint viewId, jstring jPkg,
         h.baseMode = 0;
         h.baseLogKey = -1;
         cfg.defaultWebpagePreferences.allowsContentJavaScript = h.jsEnabled;
+        // Android's WebSettings.javaScriptCanOpenWindowsAutomatically is false by default: a window.open() with no
+        // user gesture is blocked (it returns null), and the app is not asked. WKWebView's default on macOS is YES, so
+        // an ad script's automatic pop-up reached createWebViewWithConfiguration below, which loads a pop-up in this
+        // same view: the page the user was on was replaced by about:blank (measured: AnantPlay had just found the
+        // page's stream and lost it with the page).
+        // ponytail: fixed NO; pass the app's setJavaScriptCanOpenWindowsAutomatically(true) through
+        // nativeApplySettings when an app that sets it shows up.
+        cfg.preferences.javaScriptCanOpenWindowsAutomatically = NO;
         // Page -> Android scroll mirror (v1.0.1643). AOSP keeps the WebView's
         // View scroll offsets equal to the page's scroll position
         // (AwContents.scrollContainerViewTo -> super_scrollTo), which is what
@@ -2596,6 +2683,10 @@ void JNICALL NativeCreate(JNIEnv* env, jclass, jint viewId, jstring jPkg,
         if (WvConsoleEnabled()) {
             [cfg.userContentController addScriptMessageHandler:sp name:@"macapkConsole"];
             WvInstallConsoleScript(cfg.userContentController);
+        }
+        if (WvResourceEventsEnabled()) {
+            [cfg.userContentController addScriptMessageHandler:sp name:@"macapkResource"];
+            WvInstallResourceScript(cfg.userContentController);
         }
         WvInstallXhrDoneOnceScript(cfg.userContentController);
         // App assets (see WvAssetSchemeEnabled). Must be set BEFORE
@@ -2752,6 +2843,24 @@ void JNICALL NativeSetBackdrop(JNIEnv*, jclass, jint viewId, jint argb, jboolean
         h.backdrop = c;
         h.backdropKnown = k;
         WvApplyBase(h);
+    });
+}
+
+void JNICALL NativeSetProxy(JNIEnv* env, jclass, jstring jHost, jint port, jobjectArray jBypass) {
+    NSString* host = jHost ? FromJString(env, jHost) : nil;
+    NSMutableArray<NSString*>* bypass = [NSMutableArray array];
+    const jsize n = jBypass ? env->GetArrayLength(jBypass) : 0;
+    for (jsize k = 0; k < n; k++) {
+        jstring e = (jstring)env->GetObjectArrayElement(jBypass, k);
+        NSString* d = e ? FromJString(env, e) : nil;
+        if (d.length) [bypass addObject:d];
+        if (e) env->DeleteLocalRef(e);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        g_proxy_host = host;
+        g_proxy_port = (int)port;
+        g_proxy_bypass = bypass;
+        WvApplyProxy(g_data_store);   // none yet: EnsureDataStore applies it to the store it makes
     });
 }
 
@@ -3049,6 +3158,7 @@ void JNICALL NativeSetInjectionScript(JNIEnv* env, jclass, jint viewId, jstring 
         WvInstallScrollScript(ucc);  // and so does the page-scroll report
         WvInstallConsoleScript(ucc); // and the console -> onConsoleMessage hook
         WvInstallXhrDoneOnceScript(ucc); // and XHR DONE-once
+        WvInstallResourceScript(ucc); // and the request reports -> shouldInterceptRequest
         if (script.length) {
             WKUserScript* us = [[WKUserScript alloc]
                   initWithSource:script
@@ -3254,6 +3364,7 @@ const JNINativeMethod kWebViewBridgeMethods[] = {
     {(char*)"nativeSetBackgroundColor", (char*)"(II)V", (void*)NativeSetBackgroundColor},
     {(char*)"nativeSetBackdrop", (char*)"(IIZ)V", (void*)NativeSetBackdrop},
     {(char*)"nativeSetFileUrlAccess", (char*)"(IZLjava/lang/String;)V", (void*)NativeSetFileUrlAccess},
+    {(char*)"nativeSetProxy", (char*)"(Ljava/lang/String;I[Ljava/lang/String;)V", (void*)NativeSetProxy},
     {(char*)"nativeApplySettings", (char*)"(IZLjava/lang/String;)V",
      (void*)NativeApplySettings},
     {(char*)"nativeLoadUrl", (char*)"(ILjava/lang/String;[Ljava/lang/String;)V",

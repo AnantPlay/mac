@@ -51,6 +51,9 @@ final class MacApkWebViewBridge {
      *  c=ConsoleMessage.MessageLevel ordinal i=line (webview_bridge.mm
      *  kWvConsoleHookJS). */
     static final int EV_CONSOLE = 19;
+    /** 2026-11-29: a request a frame of the page made. a=url b=that frame's document url (webview_bridge.mm
+     *  kWvResourceHookJS). */
+    static final int EV_RESOURCE = 20;
     /** MACAPK_WEBVIEW_HOST_FOLLOW, the native gate's Java half: =0 ignores
      *  EV_HOST_LOST (native does not post it then either). */
     static final boolean HOST_FOLLOW = !"0".equals(System.getenv("MACAPK_WEBVIEW_HOST_FOLLOW"));
@@ -100,6 +103,8 @@ final class MacApkWebViewBridge {
     /** MACAPK_WEBVIEW_BACKDROP (2026-10-01, default ON; =0 never sends a
      *  backdrop, so the native side keeps its pre-change decision exactly). */
     static final boolean BACKDROP = !"0".equals(System.getenv("MACAPK_WEBVIEW_BACKDROP"));
+    /** The proxy every WebView's requests go through (WebView.macapkSetProxyOverride); host null = none. */
+    static native void nativeSetProxy(String host, int port, String[] bypassDomains);
     static native void nativeApplySettings(int viewId, boolean jsEnabled,
                                            String userAgent);
     /** File access for this view (2026-10-02). {@code fromFileUrls}:
