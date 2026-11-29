@@ -180,6 +180,14 @@ public class JSONArray {
             return null;
         }
     }
+    /** AOSP JSONArray.join: the values, each encoded as in toString() (a string keeps its quotes), with the separator
+     *  between them and no brackets. Was missing: AnantPlay's Catalog.brandTitle calls it, and the NoSuchMethodError
+     *  ended the loop message that builds a tab, so a tab opened from a row's More card stayed empty. */
+    public String join(String separator) throws JSONException {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.size(); ++i) { if (i > 0) sb.append(separator); sb.append(JSONObject.formatValue(items.get(i))); }
+        return sb.toString();
+    }
     /** AOSP: real indent-aware pretty-printing via JSONStringer (previously
      *  discarded the indent argument, see JSONObject.toString(int) for the
      *  identical fix). */

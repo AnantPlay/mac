@@ -95,6 +95,10 @@ public class ScrollView extends FrameLayout {
                 && Math.abs(ev.getY() - mLastMotionY) > TOUCH_SLOP) {
             mIsBeingDragged = true;
             mLastMotionY = ev.getY();
+            // AOSP: the scroller that starts a drag keeps it. Without this the scroller around it took the gesture
+            // as soon as the finger drifted past the slop on ITS axis: a sideways swipe along a row moved the page
+            // up or down instead (measured: 5 pt across + 2 pt down per event scrolled the page 263 px).
+            if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
             return true;
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
