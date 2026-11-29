@@ -80,7 +80,13 @@ int main(void) {
     // Java heap sized for AnantPlay up front: from the runtime's 128 MB start, the (Serial) collector grew the heap
     // with full collections of 30-45 ms, and one landing mid-scroll was a visible hitch. Measured: no full collection
     // in a session of scrolling, young pauses 1-4 ms, for ~100 MB more memory. Kept if already set (to experiment).
-    setenv("MACAPK_JVM_OPTS", "-Xms512m -XX:NewSize=128m -XX:MetaspaceSize=256m", 0);
+    // Up to 3 GB, of which at most 256 MB young: the runtime's 1 GB with up to 512 MB young left 512 MB for everything
+    // that lives long, and every picture's pixels are Java heap here. A grid of big posters filled it (113 pictures of
+    // 954x1430 = 616 MB) and the app stopped drawing with OutOfMemoryError. The memory is only taken when used.
+    setenv("MACAPK_JVM_OPTS", "-Xms512m -Xmx3g -XX:NewSize=128m -XX:MaxNewSize=256m -XX:MetaspaceSize=256m", 0);
+    // Back on the first screen does nothing. Android sends the app to the background there, which the runtime does by
+    // hiding the app: on a Mac the window just vanished, which looked like a crash.
+    setenv("MACAPK_ROOT_BACK", "stay", 0);
 
     // A downloaded copy carries the quarantine mark into every file; once you allowed the app, it must not stop the
     // runtime and the WARP helper inside it ("damaged"). Clearing it is what upstream's stub does for its runtime too.

@@ -897,6 +897,12 @@ public final class ActivityHost {
                 && topRunning() == a
                 && sTaskBaseClass != null && a.getClass() == sTaskBaseClass
                 && isMainIntent(sTaskBaseIntent)) {
+            // MACAPK_ROOT_BACK=stay (AnantPlay for Mac sets it): Back on the first screen does nothing. Hiding the
+            // app is right for an app among others in a launcher; a Mac app whose window vanishes looks crashed.
+            if ("stay".equals(System.getenv("MACAPK_ROOT_BACK"))) {
+                NativeLog.i(TAG, "back: " + a.getClass().getName() + " is the launcher root -> ignored (MACAPK_ROOT_BACK=stay)");
+                return;
+            }
             NativeLog.i(TAG, "back: " + a.getClass().getName()
                 + " is the launcher root of the task -> moveTaskToBack (AOSP S+)");
             macapkMoveTaskToBack(a, true);
