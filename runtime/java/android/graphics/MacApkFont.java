@@ -632,8 +632,30 @@ public final class MacApkFont {
         return quantize(sized, text, STD_LIGATURES);
     }
 
-    /** `liga`: shape with standard ligatures (ligaFor(letterSpacing)). */
+    /** `liga`: shape with standard ligatures (ligaFor(letterSpacing)). Remembered per (font, text, liga): shaping
+     *  (HarfBuzz through layoutGlyphVector) ran for every label on every frame, a tenth of a scroll frame's draw. The
+     *  vector is shared, so a caller that moves glyphs must take quantizeFresh. MACAPK_SHAPE_CACHE=0 turns it off. */
     public static Quantized quantize(Font sized, String text, boolean liga) {
+        if (!SHAPE_CACHE || !GLYPH_QUANTIZE || sized == null || text == null || text.isEmpty())
+            return quantizeFresh(sized, text, liga);
+        final ShapeKey k = new ShapeKey(sized, text, liga);
+        synchronized (sShaped) {
+            Quantized q = sShaped.get(k);
+            if (q != null) return q;
+        }
+        Quantized q = quantizeFresh(sized, text, liga);
+        if (q != null) synchronized (sShaped) { sShaped.put(k, q); }
+        return q;
+    }
+    private record ShapeKey(Font font, String text, boolean liga) {}
+    private static final boolean SHAPE_CACHE = !"0".equals(System.getenv("MACAPK_SHAPE_CACHE"));
+    private static final java.util.LinkedHashMap<ShapeKey, Quantized> sShaped =
+        new java.util.LinkedHashMap<>(1024, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(java.util.Map.Entry<ShapeKey, Quantized> e) { return size() > 4096; }
+        };
+
+    /** quantize without the cache: a GlyphVector of the caller's own, free to move glyphs in. */
+    public static Quantized quantizeFresh(Font sized, String text, boolean liga) {
         if (!GLYPH_QUANTIZE || sized == null || text == null || text.isEmpty()) return null;
         try {
             // layoutGlyphVector also runs GSUB, so ligatures make getNumGlyphs()

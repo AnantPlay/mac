@@ -325,7 +325,18 @@ public class FrameLayout extends ViewGroup {
      *  AppBarLayout.LP, MaterialCardView's wrapper LPs, etc. */
     private static java.lang.reflect.Field findLpField(Object owner, String name) {
         if (owner == null) return null;
-        Class<?> c = owner.getClass();
+        // Remembered per class: a miss walks the hierarchy throwing a NoSuchFieldException (stack trace and all) per
+        // class, and this runs for every child on every layout pass.
+        return LP_FIELDS.get(owner.getClass())
+            .computeIfAbsent(name, n -> java.util.Optional.ofNullable(lookupLpField(owner.getClass(), n))).orElse(null);
+    }
+    private static final ClassValue<java.util.Map<String, java.util.Optional<java.lang.reflect.Field>>> LP_FIELDS =
+        new ClassValue<>() {
+            @Override protected java.util.Map<String, java.util.Optional<java.lang.reflect.Field>> computeValue(Class<?> c) {
+                return new java.util.concurrent.ConcurrentHashMap<>();
+            }
+        };
+    private static java.lang.reflect.Field lookupLpField(Class<?> c, String name) {
         while (c != null) {
             try {
                 java.lang.reflect.Field f = c.getDeclaredField(name);

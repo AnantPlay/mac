@@ -2015,6 +2015,10 @@ public final class Bitmap implements android.os.Parcelable {
     /** Internal: Canvas implementations read the live AWT image so the
      *  same Bitmap can be drawn into across multiple Canvas calls
      *  without the cached argbBuffer going stale. */
+    /** Canvas.macapkPrescaled's one scaled copy of this (immutable) bitmap. */
+    record Prescaled(BufferedImage src, int sx0, int sy0, int sx1, int sy1, int w, int h, BufferedImage img) {}
+    Prescaled macapkPrescaled;
+
     public BufferedImage macapkAwtImage() {
         // Canvas.bitmapAsImage asks for this FIRST and draws from it whenever it exists, so a bitmap
         // that has gained an AWT backing will never use its ARGB view again: release it here rather

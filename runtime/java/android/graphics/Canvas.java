@@ -64,6 +64,23 @@ public class Canvas {
         Integer.MIN_VALUE / 2, Integer.MIN_VALUE / 2,
         Integer.MAX_VALUE,     Integer.MAX_VALUE);
     private final Deque<java.awt.Shape> clipStack = new ArrayDeque<>();
+    /** Bumped on every change to g's clip; clipGens[i] is its value when clipStack entry i was pushed. */
+    private long clipGen;
+    private long[] clipGens = new long[64];
+    private void macapkNoteClipGen() {
+        int i = clipStack.size() - 1;
+        if (i >= clipGens.length) clipGens = java.util.Arrays.copyOf(clipGens, i * 2);
+        clipGens[i] = clipGen;
+    }
+    /** MACAPK_CLIP_SKIP=0 turns off both clip shortcuts (restore of an untouched clip, a rect clip holding it all). */
+    private static final boolean CLIP_SKIP = !"0".equals(System.getenv("MACAPK_CLIP_SKIP"));
+    /** True when the rect (user space) holds the whole current clip, so intersecting with it changes nothing. Skipping
+     *  it keeps a rounded (path) clip as it is (no region rebuild), and the matching restore() then has nothing to do. */
+    private boolean macapkRectHoldsClip(float l, float t, float r, float b) {
+        if (!CLIP_SKIP) return false;
+        java.awt.Rectangle cb = g.getClipBounds();
+        return cb != null && l <= cb.x && t <= cb.y && r >= cb.x + cb.width && b >= cb.y + cb.height;
+    }
 
     // Tier 3 M9 (alpha-in-draw): parallel LAYER stack -- one entry per
     // outstanding save(), so it stays in lockstep with txStack/clipStack and
@@ -389,7 +406,7 @@ public class Canvas {
                 b.macapkSetAwtImage(image);
             }
         }
-        g = (image != null) ? image.createGraphics() : null;
+        g = (image != null) ? image.createGraphics() : null; clipGen++;
         macapkInitHints(g);
     }
 
@@ -481,7 +498,7 @@ public class Canvas {
             // a regression for any APK's draw pattern.
             if (SAVE_CLIP) {
                 java.awt.Shape c = g.getClip();
-                clipStack.push(c != null ? c : NO_CLIP);
+                clipStack.push(c != null ? c : NO_CLIP); macapkNoteClipGen();
             }
             // M9: keep the layer stack in lockstep. A plain save() never
             // introduces a layer, so push the sentinel.
@@ -501,7 +518,7 @@ public class Canvas {
                 layer.layerG.dispose();
                 Graphics2D pg = layer.parentG;
                 image = layer.parentImage;
-                g = pg;
+                g = pg; clipGen++;
                 java.awt.Composite oldComp = pg.getComposite();
                 // Full-size blit: the layer is canvas-sized and already carries
                 // the child's transform + clip baked into its pixels, so paint
@@ -527,11 +544,11 @@ public class Canvas {
                 // clip is what the parent keeps drawing with, and the pre-change
                 // path left it null.
                 pg.setClip(layer.awtRule != AlphaComposite.SRC_OVER ? layer.clipDev
-                           : (SAVE_CLIP ? layer.inkDev : null));
+                           : (SAVE_CLIP ? layer.inkDev : null)); clipGen++;
                 if (layer.colorFilter != null) {
                     macapkMarkInk();
                     filterLayerPixels(layer);
-                    pg.setClip(layer.filterClipDev);
+                    pg.setClip(layer.filterClipDev); clipGen++;
                     pg.setComposite(layer.filteredComposite);
                 } else {
                     pg.setComposite(AlphaComposite.getInstance(
@@ -550,7 +567,13 @@ public class Canvas {
             g.setTransform(txStack.pop());
             if (SAVE_CLIP && !clipStack.isEmpty()) {
                 java.awt.Shape c = clipStack.pop();
-                g.setClip(c == NO_CLIP ? null : c);
+                // Nothing touched the clip since the matching save(): it still IS that clip. Setting it again makes
+                // Java2D rebuild its region from the shape, which for a rounded (path) clip costs a span walk per
+                // restore -- every child of a rounded card paid it (most of a scroll frame's draw on AnantPlay).
+                if (!CLIP_SKIP || layer != NO_LAYER || clipGens[clipStack.size()] != clipGen) {
+                    g.setClip(c == NO_CLIP ? null : c);
+                    clipGen++;
+                }
             }
         }
     }
@@ -691,7 +714,7 @@ public class Canvas {
         txStack.push(new AffineTransform(g.getTransform()));
         if (SAVE_CLIP) {
             java.awt.Shape c = g.getClip();
-            clipStack.push(c != null ? c : NO_CLIP);
+            clipStack.push(c != null ? c : NO_CLIP); macapkNoteClipGen();
         }
         // 2. Allocate the offscreen layer; inherit the parent's transform + clip
         //    so the child draws into it identically to the real canvas.
@@ -739,7 +762,7 @@ public class Canvas {
         layerStack.push(layer);
         // 3. Redirect drawing to the layer.
         image = li;
-        g = lg;
+        g = lg; clipGen++;
         return txStack.size();
     }
 
@@ -1241,10 +1264,88 @@ public class Canvas {
             macapkDashedRectCornerJoin(s, p);
         } else {
             Shape fs = macapkSkiaGeom(s, p);
-            if (!macapkFastOpaqueRectFill(fs)) g.fill(fs);
+            if (!macapkFastOpaqueRectFill(fs)
+                    && !(fs == s && !(g.getPaint() instanceof java.awt.Color) && macapkSpriteFill(s, 0, 0)))
+                g.fill(fs);
             if (p.getStyle() == Paint.Style.FILL_AND_STROKE) g.draw(macapkSkiaGeom(s, p));
             macapkTraceFullFill(s, p);
         }
+    }
+
+    // ---- Sprite fills (AnantPlay for Mac) ----------------------------------
+    //
+    // An antialiased rounded rect, or any rect under a gradient paint, is rasterized by Java2D on every draw: Marlin
+    // coverage plus a per-pixel paint context for a gradient. On a scrolling screen of rounded cards, chips and
+    // gradient scrims that was two thirds of the frame's draw. The same shape at the same size with the same paint
+    // always produces the same pixels, so it is drawn once into a sprite (Src, so the sprite holds paint x coverage)
+    // and blitted with the current SrcOver composite: the blend is the one the fill does, up to 8-bit rounding.
+    // Only under a translate-only CTM at whole device pixels (antialiased edges depend on the sub-pixel phase), and
+    // only for a plain Color or LinearGradientPaint (the key is the paint's full value, so nothing can go stale).
+    // MACAPK_SPRITE_FILL=0 turns it off.
+    private static final boolean SPRITE_FILL = !"0".equals(System.getenv("MACAPK_SPRITE_FILL"));
+    private static final long SPRITE_BUDGET_PX = 16_000_000L;
+    private static long sSpritePx;
+    private static final java.util.LinkedHashMap<Object, BufferedImage> SPRITES =
+        new java.util.LinkedHashMap<>(256, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(java.util.Map.Entry<Object, BufferedImage> e) {
+                if (sSpritePx <= SPRITE_BUDGET_PX) return false;
+                sSpritePx -= (long) e.getValue().getWidth() * e.getValue().getHeight();
+                return true;
+            }
+        };
+
+    /** Fills rect `s` (rounded by arcW/arcH when non-zero) from a sprite; false, having drawn nothing, when the
+     *  conditions above do not hold. Call after applyPaint. */
+    private boolean macapkSpriteFill(java.awt.geom.RectangularShape s, float arcW, float arcH) {
+        if (!SPRITE_FILL || g == null) return false;
+        final AffineTransform t = g.getTransform();
+        if ((t.getType() & ~AffineTransform.TYPE_TRANSLATION) != 0) return false;
+        final double x = s.getX(), y = s.getY(), w = s.getWidth(), h = s.getHeight();
+        final double dx = x + t.getTranslateX(), dy = y + t.getTranslateY();
+        final int iw = (int) Math.round(w), ih = (int) Math.round(h);
+        if (Math.abs(dx - Math.rint(dx)) > 1e-4 || Math.abs(dy - Math.rint(dy)) > 1e-4
+                || Math.abs(x - Math.rint(x)) > 1e-4 || Math.abs(y - Math.rint(y)) > 1e-4
+                || Math.abs(w - iw) > 1e-4 || Math.abs(h - ih) > 1e-4
+                || iw <= 0 || ih <= 0 || (long) iw * ih > 4_000_000L) return false;
+        if (!(g.getComposite() instanceof AlphaComposite ac) || ac.getRule() != AlphaComposite.SRC_OVER) return false;
+        final java.awt.Paint pt = g.getPaint();
+        final Object pk;
+        if (pt instanceof java.awt.Color c) {
+            pk = c.getRGB();
+        } else if (pt instanceof LinearGradientPaint lg) {
+            java.awt.geom.Point2D a = lg.getStartPoint(), b = lg.getEndPoint();
+            double[] m = new double[6];
+            lg.getTransform().getMatrix(m);
+            int[] cols = new int[lg.getColors().length];
+            for (int i = 0; i < cols.length; i++) cols[i] = lg.getColors()[i].getRGB();
+            pk = java.util.List.of(a.getX() - x, a.getY() - y, b.getX() - x, b.getY() - y,
+                    java.util.Arrays.toString(lg.getFractions()), java.util.Arrays.toString(cols),
+                    lg.getCycleMethod(), lg.getColorSpace(), java.util.Arrays.toString(m));
+        } else {
+            return false;
+        }
+        final Object key = java.util.List.of(iw, ih, arcW, arcH, pk,
+                String.valueOf(g.getRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING)),
+                String.valueOf(g.getRenderingHint(java.awt.RenderingHints.KEY_STROKE_CONTROL)));
+        BufferedImage img;
+        synchronized (SPRITES) { img = SPRITES.get(key); }
+        if (img == null) {
+            img = new BufferedImage(iw, ih, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D sg = img.createGraphics();
+            try {
+                sg.setRenderingHints(g.getRenderingHints());
+                sg.setComposite(AlphaComposite.Src);
+                sg.translate(-x, -y);
+                sg.setPaint(pt);
+                sg.fill(s);
+            } finally { sg.dispose(); }
+            synchronized (SPRITES) {
+                sSpritePx += (long) iw * ih;
+                SPRITES.put(key, img);
+            }
+        }
+        g.drawImage(img, (int) Math.rint(x), (int) Math.rint(y), null);
+        return true;
     }
 
     // ---- FRAMESPEED: opaque rect fills (2026-09-26) ------------------------
@@ -2340,7 +2441,7 @@ public class Canvas {
         if (hasShadow(p)) drawShapeShadow(s, p, false);
         applyPaint(p);
         if (p.getStyle() == Paint.Style.STROKE) g.draw(s);
-        else g.fill(s);
+        else if (!macapkSpriteFill(s, s.arcwidth, s.archeight)) g.fill(s);
     }
     // API 21+ 6-float overload. Compose / Material3 draw rounded cards + buttons
     // via this signature; without it rootView.draw threw NoSuchMethodError and the
@@ -2588,7 +2689,7 @@ public class Canvas {
         // vector, same cluster rule (MacApkFont.spacingClusterOrdinals) as the
         // measure side, so measure and draw agree by construction.
         if (MacApkFont.SHAPED_SPACING && MacApkFont.firstSpecial(text, primary) < 0) {
-            MacApkFont.Quantized q = MacApkFont.quantize(g.getFont(), text,
+            MacApkFont.Quantized q = MacApkFont.quantizeFresh(g.getFont(), text,   // fresh: glyphs moved below
                                                          MacApkFont.ligaFor(ls));
             int[] ord = (q == null) ? null : MacApkFont.spacingClusterOrdinals(q.glyphs, text);
             if (ord != null) {
@@ -3734,6 +3835,10 @@ public class Canvas {
                 && macapkScaledBlit(src, srcR != null ? srcR.left : 0, srcR != null ? srcR.top : 0,
                                     (srcR != null ? srcR.left : 0) + sw, (srcR != null ? srcR.top : 0) + sh,
                                     dstR.left, dstR.top, dstR.right, dstR.bottom)) return;
+        if (!filt && (p == null || p.getColorFilter() == null)) {
+            BufferedImage pre = macapkPrescaled(b, src, srcR, dstR);
+            if (pre != null) { g.drawImage(pre, dstR.left, dstR.top, null); return; }
+        }
         Object rest = macapkBeginFilter(filt);
         try {
             if (srcR == null) {
@@ -4102,7 +4207,7 @@ public class Canvas {
         com.macapk.loader.GfxTrace.real("Canvas.clipOutRect");
         Area a = currentClipArea();
         a.subtract(new Area(new Rectangle2D.Float(left, top, right - left, bottom - top)));
-        g.setClip(a);
+        g.setClip(a); clipGen++;
         return !a.isEmpty();
     }
     public boolean clipOutRect(int l, int t, int r, int b) { return clipOutRect((float) l, (float) t, (float) r, (float) b); }
@@ -4115,7 +4220,7 @@ public class Canvas {
         if (s == null) return true;
         Area a = currentClipArea();
         a.subtract(new Area(s));
-        g.setClip(a);
+        g.setClip(a); clipGen++;
         return !a.isEmpty();
     }
     /** AOSP Canvas.drawRegion(Region, Paint) (API 36). SkCanvas::onDrawRegion
@@ -4428,12 +4533,12 @@ public class Canvas {
             // carries its own alpha (Skia does not additionally apply the paint
             // alpha on top of interpolated vertex colors).
             g.setTransform(new AffineTransform());
-            g.setClip(devClip);
+            g.setClip(devClip); clipGen++;
             g.setComposite(AlphaComposite.SrcOver);
             g.drawImage(mesh, bb.x, bb.y, null);
         } finally {
             g.setTransform(savedTx);
-            g.setClip(savedClip);
+            g.setClip(savedClip); clipGen++;
             g.setComposite(savedComp);
         }
     }
@@ -4602,10 +4707,11 @@ public class Canvas {
         if (w <= 0f || h <= 0f) {
             // Empty clip: nothing draws. Sentinel the next siblings can't
             // draw inside.
-            g.setClip(new java.awt.Rectangle((int) l, (int) t, 0, 0));
+            g.setClip(new java.awt.Rectangle((int) l, (int) t, 0, 0)); clipGen++;
             return false;
         }
-        g.clip(new java.awt.geom.Rectangle2D.Float(l, t, w, h));
+        if (macapkRectHoldsClip(l, t, r, b)) return true;
+        g.clip(new java.awt.geom.Rectangle2D.Float(l, t, w, h)); clipGen++;
         return true;
     }
     public boolean clipRect(Rect rect) {
@@ -4665,10 +4771,11 @@ public class Canvas {
         if (g == null) return true;
         int w = r - l, h = b - t;
         if (w <= 0 || h <= 0) {
-            g.setClip(new java.awt.Rectangle(l, t, 0, 0));
+            g.setClip(new java.awt.Rectangle(l, t, 0, 0)); clipGen++;
             return false;
         }
-        g.clipRect(l, t, w, h);
+        if (macapkRectHoldsClip(l, t, r, b)) return true;
+        g.clipRect(l, t, w, h); clipGen++;
         return true;
     }
     public boolean clipPath(Path path) {
@@ -4722,7 +4829,7 @@ public class Canvas {
             if (cur != null && !(cur instanceof java.awt.geom.Rectangle2D)) {
                 try {
                     java.awt.geom.Rectangle2D sb = s.getBounds2D();
-                    if (cur.contains(sb)) { g.setClip(s); return 1; }
+                    if (cur.contains(sb)) { g.setClip(s); clipGen++; return 1; }
                     if (s.contains(cur.getBounds2D())) return 1;
                     if (CLIP_FLATTEN) {
                         // Area intersects CUBIC curves by recursive subdivision
@@ -4741,17 +4848,17 @@ public class Canvas {
                         double flat = 0.25 / sc;
                         java.awt.geom.Area a = new java.awt.geom.Area(flattened(cur, flat));
                         a.intersect(new java.awt.geom.Area(flattened(s, flat)));
-                        g.setClip(a);
+                        g.setClip(a); clipGen++;
                         return 2;
                     }
                 } catch (Throwable ignored) {
                     // fall through to the general intersection
                 }
-                g.clip(s);
+                g.clip(s); clipGen++;
                 return 2;
             }
         }
-        g.clip(s);
+        g.clip(s); clipGen++;
         return 0;
     }
     private static final boolean CLIP_CONTAIN =
@@ -5316,6 +5423,35 @@ public class Canvas {
 
     /** Resolve the (possibly color-filtered) AWT image for a Bitmap draw. Call AFTER
      *  applyBitmapComposite: the two split the paint alpha between them. */
+    /** An unfiltered (nearest) scaled blit of an IMMUTABLE bitmap under a translate-only CTM, scaled once and kept on
+     *  the bitmap: every poster on a scrolling screen went through Java2D's general transform loop on every frame
+     *  (a fifth of AnantPlay's draw). Same pixels: nearest sampling at an integer origin maps each destination pixel to
+     *  the same source pixel whether the scale happens here or in the blit. Opaque bitmaps are kept as INT_RGB, which
+     *  blits as a copy. Null when it does not apply. MACAPK_PRESCALE=0 turns it off. */
+    private BufferedImage macapkPrescaled(Bitmap b, BufferedImage src, Rect srcR, Rect dstR) {
+        if (!PRESCALE || b.isMutable()) return null;
+        if (src != b.macapkAwtImage() && src != b.macapkArgbView()) return null;   // the bitmap's own, stable image only
+        if ((g.getTransform().getType() & ~AffineTransform.TYPE_TRANSLATION) != 0) return null;
+        final int w = dstR.width(), h = dstR.height();
+        if (w <= 0 || h <= 0 || (long) w * h > 4_000_000L) return null;
+        final int sx0 = srcR != null ? srcR.left : 0, sy0 = srcR != null ? srcR.top : 0;
+        final int sx1 = srcR != null ? srcR.right : src.getWidth(), sy1 = srcR != null ? srcR.bottom : src.getHeight();
+        if (sx1 - sx0 == w && sy1 - sy0 == h) return null;   // 1:1 already blits fast
+        Bitmap.Prescaled c = b.macapkPrescaled;
+        if (c != null && c.src() == src && c.w() == w && c.h() == h
+                && c.sx0() == sx0 && c.sy0() == sy0 && c.sx1() == sx1 && c.sy1() == sy1)
+            return c.img();
+        BufferedImage img = new BufferedImage(w, h, b.hasAlpha() ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB);
+        java.awt.Graphics2D pg = img.createGraphics();
+        try {
+            pg.setComposite(AlphaComposite.Src);
+            pg.drawImage(src, 0, 0, w, h, sx0, sy0, sx1, sy1, null);
+        } finally { pg.dispose(); }
+        b.macapkPrescaled = new Bitmap.Prescaled(src, sx0, sy0, sx1, sy1, w, h, img);
+        return img;
+    }
+    private static final boolean PRESCALE = !"0".equals(System.getenv("MACAPK_PRESCALE"));
+
     private BufferedImage prepImage(Bitmap b, Paint p) {
         BufferedImage src = bitmapAsImage(b);
         if (src != null && p != null && p.getColorFilter() != null) {
