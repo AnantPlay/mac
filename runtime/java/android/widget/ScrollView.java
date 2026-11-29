@@ -310,8 +310,20 @@ public class ScrollView extends FrameLayout {
         android.view.View child = getChildAt(0);
         x = clamp(x, getWidth()  - getPaddingRight()  - getPaddingLeft(), child.getWidth());
         y = clamp(y, getHeight() - getPaddingBottom() - getPaddingTop(),  child.getHeight());
+        if (SCROLL_TRACE == 2 && y != getScrollY())
+            System.err.println("[scroll] " + System.nanoTime() / 1000000 + " " + getScrollY() + " -> " + y);
+        if (SCROLL_TRACE != 0 && Math.abs(y - getScrollY()) >= 200) {
+            StringBuilder b = new StringBuilder("[scroll-jump] ScrollView ").append(getScrollY()).append(" -> ").append(y);
+            StackTraceElement[] st = new Throwable().getStackTrace();
+            for (int i = 1; i < Math.min(st.length, 9); i++) b.append("\n    at ").append(st[i]);
+            System.err.println(b);
+        }
         if (x != getScrollX() || y != getScrollY()) super.scrollTo(x, y);
     }
+    /** MACAPK_SCROLL_TRACE (debug): 1 = log a scroll of 200 px or more in one step and who made it; 2 = also every
+     *  step, with its time. */
+    private static final int SCROLL_TRACE = "2".equals(System.getenv("MACAPK_SCROLL_TRACE")) ? 2
+            : "1".equals(System.getenv("MACAPK_SCROLL_TRACE")) ? 1 : 0;
 
     /** AOSP ScrollView.onLayout ends with `scrollTo(mScrollX, mScrollY)` --
      *  "Calling this with the present values causes it to re-claim them" -- which

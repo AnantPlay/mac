@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 static void mkdirs(const char *path) {
@@ -83,8 +84,12 @@ int main(void) {
 
     // A downloaded copy carries the quarantine mark into every file; once you allowed the app, it must not stop the
     // runtime and the WARP helper inside it ("damaged"). Clearing it is what upstream's stub does for its runtime too.
-    char *unquarantine[] = {"/usr/bin/xattr", "-dr", "com.apple.quarantine", app, NULL};
-    run(unquarantine);
+    // Only a copy that carries the mark: walking the whole bundle on every launch is wasted work, and from a
+    // protected folder (Desktop, Documents, Downloads) it made macOS ask for that folder after every update.
+    if (getxattr(app, "com.apple.quarantine", NULL, 0, 0, 0) >= 0) {
+        char *unquarantine[] = {"/usr/bin/xattr", "-dr", "com.apple.quarantine", app, NULL};
+        run(unquarantine);
+    }
 
     // Unpack the APK the first time, and again after an update (the APK's size and date changed).
     struct stat as;

@@ -2461,6 +2461,7 @@ public final class TouchDispatcher {
         final boolean taken = hasTakenInputQueue(a);
         if (!taken && !WheelScroll.ALL) return false;
         noteRealInput();
+        if (WHEEL_TRACE) NativeLog.i(TAG, "wheel notch t=" + System.nanoTime() / 1000000 + " v=" + vscroll + " h=" + hscroll);
         final float scale = macapkBackingScale();
         final float px = x * scale, py = (viewH - y) * scale;
         final MotionEvent ev = wheelEvent(px, py, vscroll, hscroll);
@@ -2543,6 +2544,8 @@ public final class TouchDispatcher {
             if (sv == 0 && sh == 0) { sGlidePosted = false; return; }
             sGlideLeftV -= sv;
             sGlideLeftH -= sh;
+            if (WHEEL_TRACE) NativeLog.i(TAG, "wheel glide t=" + nanos / 1000000 + " step=" + sv + "," + sh
+                    + " left=" + Math.round(sGlideLeftV) + "," + Math.round(sGlideLeftH));
             final android.view.ViewConfiguration vc = android.view.ViewConfiguration.get(sGlideActivity);
             deliverWheelToWindows(sGlideActivity, wheelEvent(sGlideX, sGlideY,
                     glideAxis(sv, vc.getScaledVerticalScrollFactor()),

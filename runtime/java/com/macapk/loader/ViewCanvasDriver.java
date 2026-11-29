@@ -2298,8 +2298,8 @@ public final class ViewCanvasDriver implements MetalSurfaceCallbacks {
                 ptRecordKind(frameKind, pt6, dPre, dPrep, dLayout, dDraw, dBar, dPresent,
                              ckNs, total, elide);
                 if (FRAME_LOG != null) {   // one line per presented frame: wall-clock ms, total, layout, draw, kind
-                    FRAME_LOG.printf("%d %.2f %.2f %.2f %s%n", System.currentTimeMillis(), total / 1e6, dLayout / 1e6, dDraw / 1e6,
-                                     FK_NAMES[frameKind]);
+                    FRAME_LOG.printf("%d %.2f %.2f %.2f %s %s%n", System.currentTimeMillis(), total / 1e6, dLayout / 1e6, dDraw / 1e6,
+                                     FK_NAMES[frameKind], android.graphics.Canvas.macapkTakeSpriteMisses());
                 }
             }
         }

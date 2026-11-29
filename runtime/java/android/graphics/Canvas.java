@@ -1296,6 +1296,14 @@ public class Canvas {
 
     /** Fills rect `s` (rounded by arcW/arcH when non-zero) from a sprite; false, having drawn nothing, when the
      *  conditions above do not hold. Call after applyPaint. */
+    // Debug counters for MACAPK_FRAME_LOG: sprites rendered (cache misses) since the last frame, and their pixels.
+    private static long sSpriteMissPx, sSpriteMisses;
+    /** "misses/pixels" of sprites rendered since the last call (the frame log's last column), and resets them. */
+    public static String macapkTakeSpriteMisses() {
+        String r = sSpriteMisses + "/" + sSpriteMissPx;
+        sSpriteMisses = sSpriteMissPx = 0;
+        return r;
+    }
     private boolean macapkSpriteFill(java.awt.geom.RectangularShape s, float arcW, float arcH) {
         if (!SPRITE_FILL || g == null) return false;
         final AffineTransform t = g.getTransform();
@@ -1343,6 +1351,8 @@ public class Canvas {
                 sSpritePx += (long) iw * ih;
                 SPRITES.put(key, img);
             }
+            sSpriteMissPx += (long) iw * ih;
+            sSpriteMisses++;
         }
         g.drawImage(img, (int) Math.rint(x), (int) Math.rint(y), null);
         return true;

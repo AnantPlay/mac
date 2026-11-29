@@ -33,6 +33,73 @@
 package android.os;
 
 public final class Looper {
+    /** One message to its handler. MACAPK_LOOP_SLOW_MS=<n> (debug): a message that runs longer than n ms is logged as
+     *  "[loop-slow]" with what it was and where its thread was from 8 ms in (a watchdog samples the stack every ~4 ms), to find what
+     *  holds a thread between frames. */
+    static void macapkDispatch(Message msg) {
+        if (SLOW_NS == 0) {
+            if (msg.target != null) msg.target.dispatchMessage(msg);
+            else if (msg.callback != null) msg.callback.run();
+            return;
+        }
+        final SlowSlot slot = SLOW_SLOT.get();
+        final long t0 = System.nanoTime();
+        java.util.Arrays.fill(slot.samples, null);
+        slot.n = 0;
+        slot.start = t0;
+        try {
+            if (msg.target != null) msg.target.dispatchMessage(msg);
+            else if (msg.callback != null) msg.callback.run();
+        } finally {
+            slot.start = 0;
+            final long d = System.nanoTime() - t0;
+            if (d > SLOW_NS) {
+                StringBuilder b = new StringBuilder("[loop-slow] ").append(d / 1000000).append(" ms on ")
+                        .append(Thread.currentThread().getName()).append(": ")
+                        .append(msg.callback != null ? msg.callback.getClass().getName()
+                                : msg.target != null ? msg.target.getClass().getName() + " what=" + msg.what : "?");
+                for (StackTraceElement[] st : slot.samples) {
+                    if (st == null) break;
+                    b.append("\n  sample:");
+                    for (int i = 0; i < Math.min(st.length, 40); i++) b.append("\n    at ").append(st[i]);
+                }
+                System.err.println(b);
+            }
+        }
+    }
+    private static final long SLOW_NS;
+    static {
+        long ms = 0;
+        try { String e = System.getenv("MACAPK_LOOP_SLOW_MS"); if (e != null) ms = Long.parseLong(e.trim()); } catch (Exception ignored) {}
+        SLOW_NS = ms * 1000000L;
+    }
+    private static boolean sSlowWatchdog;
+    private static final class SlowSlot { final Thread thread = Thread.currentThread(); volatile long start; volatile int n; final StackTraceElement[][] samples = new StackTraceElement[6][]; }
+    private static final java.util.List<SlowSlot> SLOW_SLOTS = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private static final ThreadLocal<SlowSlot> SLOW_SLOT = ThreadLocal.withInitial(() -> {
+        SlowSlot s = new SlowSlot();
+        SLOW_SLOTS.add(s);
+        synchronized (SLOW_SLOTS) {
+            if (!sSlowWatchdog) {
+                sSlowWatchdog = true;
+                Thread w = new Thread(() -> {
+                    while (true) {
+                        try { Thread.sleep(5); } catch (InterruptedException e) { return; }
+                        final long now = System.nanoTime();
+                        for (SlowSlot x : SLOW_SLOTS) {
+                            long st = x.start;
+                            // A sample every ~4 ms from 8 ms in: where a slow message spends its time.
+                            if (st != 0 && x.n < x.samples.length && now - st > 8000000L + x.n * 4000000L)
+                                x.samples[x.n++] = x.thread.getStackTrace();
+                        }
+                    }
+                }, "macapk-loop-slow");
+                w.setDaemon(true);
+                w.start();
+            }
+        }
+        return s;
+    });
     private static final Looper MAIN = new Looper(true);
 
     /** Tier 2/3: stand up a REAL main thread that sits in Looper.loop()
@@ -754,8 +821,7 @@ public final class Looper {
                 if (n <= 5 || (n % 200) == 0)
                     android.util.Log.i("Looper", "dispatch #" + n + " on thread=" + tn);
                 try {
-                    if (msg.target != null) msg.target.dispatchMessage(msg);
-                    else if (msg.callback != null) msg.callback.run();
+                    macapkDispatch(msg);
                 } catch (Throwable t) {
                     android.util.Log.e("Looper", "exception dispatching message", t);
                 }
@@ -847,8 +913,7 @@ public final class Looper {
             if (msg == null) break;   // quit()
             n++;
             try {
-                if (msg.target != null) msg.target.dispatchMessage(msg);
-                else if (msg.callback != null) msg.callback.run();
+                macapkDispatch(msg);
             } catch (Throwable t) {
                 android.util.Log.e("Looper",
                     "exception dispatching nested main message", t);
@@ -882,8 +947,7 @@ public final class Looper {
             if (msg == null) break;   // quit()
             n++;
             try {
-                if (msg.target != null) msg.target.dispatchMessage(msg);
-                else if (msg.callback != null) msg.callback.run();
+                macapkDispatch(msg);
             } catch (Throwable t) {
                 android.util.Log.e("Looper", "exception dispatching main message", t);
             }
@@ -951,8 +1015,7 @@ public final class Looper {
                 dispatched = true;
                 n++;
                 try {
-                    if (msg.target != null) msg.target.dispatchMessage(msg);
-                    else if (msg.callback != null) msg.callback.run();
+                    macapkDispatch(msg);
                 } catch (Throwable t) {
                     android.util.Log.e("Looper", "exception dispatching main message", t);
                 }
@@ -1041,8 +1104,7 @@ public final class Looper {
             Message msg = q.macapkPollDueSkippingOwnerOnly();
             if (msg == null) break;
             try {
-                if (msg.target != null) msg.target.dispatchMessage(msg);
-                else if (msg.callback != null) msg.callback.run();
+                macapkDispatch(msg);
             } catch (Throwable t) {
                 android.util.Log.e("Looper", "macapkDrainMainDue dispatch threw", t);
             }

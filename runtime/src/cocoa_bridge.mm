@@ -11363,6 +11363,42 @@ static bool MacApkGuestTextTargetActive() {
     return active;
 }
 
+// CPU warm-up at the start of input (AnantPlay, 2026-11-29). The frame is drawn in software on one thread, and after
+// a pause macOS lets the performance cores drop to a low clock: the first frames of a scroll then cost 23, 14, 11 ms
+// against 8-9 ms once the cores are back up (about 50 ms of work later), so every scroll began with a missed vsync --
+// a short freeze. Measured on a MacBook Air M4: with any core kept busy the first frame is 9 ms, and the idle refresh
+// frames 10 ms instead of 25-34. The cores of a cluster share one clock, so a helper thread that spins for 100 ms
+// from the moment input starts (fingers landing on the trackpad come well before the scroll they make) has the
+// cluster at speed when the first frame is drawn. After that the frames themselves keep it there.
+// MACAPK_CPU_WARMUP=0 turns it off; MACAPK_CPU_WARMUP_MS=<n> sets the burst (default 100).
+static std::atomic<double> g_warm_until{0.0};
+static std::atomic<bool> g_warm_running{false};
+static void MacapkWarmCpu() {
+    static const double kBurst = []{
+        const char* off = std::getenv("MACAPK_CPU_WARMUP");
+        if (off && off[0] == '0') return 0.0;
+        const char* e = std::getenv("MACAPK_CPU_WARMUP_MS");
+        const double ms = e ? atof(e) : 100.0;
+        return (ms >= 1.0 && ms <= 2000.0) ? ms / 1000.0 : 0.1;
+    }();
+    if (kBurst <= 0.0) return;
+    g_warm_until.store(CACurrentMediaTime() + kBurst, std::memory_order_relaxed);
+    if (g_warm_running.exchange(true)) return;   // the spinner that is running sees the new end
+    std::thread([]{
+        pthread_setname_np("macapk-cpu-warmup");
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        for (;;) {
+            while (CACurrentMediaTime() < g_warm_until.load(std::memory_order_relaxed)) {
+                for (volatile int i = 0; i < 20000; i = i + 1) {}
+            }
+            g_warm_running.store(false);
+            // An input that came between the last look and the flag: take it, unless its own call started a spinner.
+            if (CACurrentMediaTime() >= g_warm_until.load(std::memory_order_relaxed)
+                || g_warm_running.exchange(true)) return;
+        }
+    }).detach();
+}
+
 @implementation MacApkMetalView {
     double _pinchSpan;   // synthesized finger separation for magnifyWithEvent: (view points)
     double _pinchAngle;  // synthesized finger axis for rotateWithEvent: (radians, CCW, y up)
@@ -11668,6 +11704,7 @@ static bool MacApkHoverEnabled() {
         [w makeKeyAndOrderFront:nil];
         [NSApp activate];
     }
+    MacapkWarmCpu();   // a click usually opens a screen: its first frames are the heavy ones
     if ([self macapkHostMouse:event press:1]) return;
     [self dispatchMouseAction:0 atEvent:event];
 }
@@ -11746,7 +11783,7 @@ static int g_tpNextId = 0;
 }
 
 // =0 (not handled): the NSResponder default, i.e. byte-identical to not overriding.
-- (void)touchesBeganWithEvent:(NSEvent*)event     { if (![self macapkTrackpadEvent:event]) [super touchesBeganWithEvent:event]; }
+- (void)touchesBeganWithEvent:(NSEvent*)event     { MacapkWarmCpu(); if (![self macapkTrackpadEvent:event]) [super touchesBeganWithEvent:event]; }
 - (void)touchesMovedWithEvent:(NSEvent*)event     { if (![self macapkTrackpadEvent:event]) [super touchesMovedWithEvent:event]; }
 - (void)touchesEndedWithEvent:(NSEvent*)event     { if (![self macapkTrackpadEvent:event]) [super touchesEndedWithEvent:event]; }
 - (void)touchesCancelledWithEvent:(NSEvent*)event { if (![self macapkTrackpadEvent:event]) [super touchesCancelledWithEvent:event]; }
@@ -12062,6 +12099,10 @@ static JNIEnv* MacapkTouchJniEnv() {
 // The synthetic DOWN is held back until the gesture clears touch-slop, so a
 // tiny scroll never lands as a spurious tap/click on the target underneath.
 - (void)scrollWheel:(NSEvent*)event {
+    // The start of a gesture (fingers resting, or the first movement) and every wheel notch; not the moves of a
+    // gesture under way, whose frames keep the cores up by themselves.
+    if (event.phase == NSEventPhaseMayBegin || event.phase == NSEventPhaseBegan
+        || (event.phase == NSEventPhaseNone && event.momentumPhase == NSEventPhaseNone)) MacapkWarmCpu();
     [self macapkScrollAt:[self convertPoint:[event locationInWindow] fromView:nil]
                       dx:event.scrollingDeltaX dy:event.scrollingDeltaY
                  precise:event.hasPreciseScrollingDeltas
@@ -12332,6 +12373,7 @@ static JNIEnv* MacapkTouchJniEnv() {
 // literal-key-code path.
 - (void)keyDown:(NSEvent*)event {
     if (MacApkIsRotateShortcut(event)) { macapk::CocoaRotateRender(); return; }
+    MacapkWarmCpu();
     // v1.0.1658 (review issue 2, clipboard-bridge lane): a fresh keyDown: of
     // THIS key supersedes any pending "late UP" a PREVIOUS Command chord on
     // the same vk left behind. Without this: Cmd+S sets
@@ -12731,6 +12773,7 @@ bool CocoaDebugTrackpad(int kind, const float* a, int n) {
             if (args.size() < 5) return;
             const NSEventPhase ph = args[2] == 0 ? NSEventPhaseBegan
                                   : args[2] == 1 ? NSEventPhaseChanged : NSEventPhaseEnded;
+            if ((int)args[2] == 0) MacapkWarmCpu();   // scrollWheel: does this for a real gesture's start
             std::fprintf(stderr, "[wheel] harness trackpad phase=%d dy=%.2f dx=%.2f pt\n",
                          (int)args[2], args[3], args[4]);
             [mv macapkScrollAt:p dx:(CGFloat)args[4] dy:(CGFloat)args[3] precise:YES
