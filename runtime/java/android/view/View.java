@@ -4442,7 +4442,17 @@ public class View implements android.graphics.drawable.Drawable.Callback,
     // Misc API surface needed for various androidx components
     public void postInvalidate(int left, int top, int right, int bottom) { invalidate(); }
     public void postInvalidateDelayed(long delayMs) { invalidate(); }
-    public void postInvalidateOnAnimation() { invalidate(); }
+    /** AOSP View.postInvalidateOnAnimation: "Cause an invalidate to happen on the next animation time step", that is
+     *  AFTER the traversal that is running, never inside it. It used to be a plain invalidate(): called from
+     *  computeScroll (which runs inside the draw, as every OverScroller fling does) it only set the traversal flag
+     *  that ViewCanvasDriver clears at the end of that same frame ("discard any traversal scheduled BY THIS
+     *  traversal"), so the request for the fling's next frame was lost. A ScrollView fling then moved only when
+     *  something else redrew the window (a poster arriving, the 500 ms heartbeat): the page stood still for
+     *  200-500 ms after the fingers lifted and then leapt 300-550 px in one step (measured, AnantPlay Home,
+     *  2026-11-29). Posted like postOnAnimation below, it invalidates from its own loop turn, which survives. */
+    public void postInvalidateOnAnimation() {
+        if (android.os.Looper.MACAPK_REAL_LOOPER) post(this::invalidate); else invalidate();
+    }
     public void requestFitSystemWindows() {}
     public boolean fitSystemWindows(android.graphics.Rect insets) { return false; }
     public void setOnSystemUiVisibilityChangeListener(Object listener) {}
