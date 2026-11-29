@@ -1,9 +1,8 @@
 # Security
 
-Please don't report security problems in a public issue. Email **Kaleb@voltare.us**
-with what you found and how to reproduce it, and you'll get a reply.
+Please don't report a security problem in a public issue. Use
+[private vulnerability reporting](https://github.com/AnantPlay/mac/security/advisories/new) on this repository, with
+what you found and how to reproduce it.
 
-Keep in mind how Mac.apk works: an Android app running under Mac.apk is ordinary
-native code with your macOS user account's permissions. There is no phone-style
-sandbox around it, so "an APK can read my files" is expected behaviour, not a bug.
-Only install APKs you trust.
+A problem that is also in the official Mac.apk belongs to that project as well: see its
+[security policy](https://github.com/kksimp/Mac.apk/blob/main/SECURITY.md).
