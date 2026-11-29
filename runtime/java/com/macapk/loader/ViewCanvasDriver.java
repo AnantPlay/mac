@@ -487,7 +487,14 @@ public final class ViewCanvasDriver implements MetalSurfaceCallbacks {
     // "tab switch janks" shape). Added by the 2026-08-18 lag/smear lane so
     // "laggy" decomposes into pump/prep/layout/draw/bar/present numbers.
     private static final boolean PHASE_TRACE =
-            "1".equals(System.getenv("MACAPK_FRAME_PHASE_TRACE"));
+            "1".equals(System.getenv("MACAPK_FRAME_PHASE_TRACE")) || System.getenv("MACAPK_FRAME_LOG") != null;
+    /** MACAPK_FRAME_LOG=<file> (diagnostic, with the phase trace): every presented frame's timing, for frame-rate stats. */
+    private static final java.io.PrintStream FRAME_LOG = openFrameLog(System.getenv("MACAPK_FRAME_LOG"));
+    private static java.io.PrintStream openFrameLog(String path) {
+        if (path == null || path.isEmpty()) return null;
+        try { return new java.io.PrintStream(new java.io.FileOutputStream(path, true), true); }
+        catch (Throwable t) { return null; }
+    }
     private long ptSumPre, ptSumPrep, ptSumLayout, ptSumDraw, ptSumBar, ptSumPresent;
     private long ptMaxTotal; private int ptFrames, ptOver17, ptOver33, ptLayoutFrames;
     private long ptSumCkpt;
@@ -2290,6 +2297,10 @@ public final class ViewCanvasDriver implements MetalSurfaceCallbacks {
                 }
                 ptRecordKind(frameKind, pt6, dPre, dPrep, dLayout, dDraw, dBar, dPresent,
                              ckNs, total, elide);
+                if (FRAME_LOG != null) {   // one line per presented frame: wall-clock ms, total, layout, draw, kind
+                    FRAME_LOG.printf("%d %.2f %.2f %.2f %s%n", System.currentTimeMillis(), total / 1e6, dLayout / 1e6, dDraw / 1e6,
+                                     FK_NAMES[frameKind]);
+                }
             }
         }
         // Tier 3 M6: discard any traversal scheduled BY THIS traversal. doFrame

@@ -3706,29 +3706,39 @@ public final class TouchDispatcher {
     }
 
     private static Object extractRenderer(View v) {
-        Class<?> cls = v.getClass();
-        while (cls != null && cls != Object.class) {
-            for (Field f : cls.getDeclaredFields()) {
-                String name = f.getName();
-                // Heuristic: cocos2d-x stores its renderer in mRenderer.
-                // Other engines might use `renderer` / `mGameRenderer`.
-                if (!name.equals("mRenderer") && !name.equals("renderer")
-                    && !name.equals("mGameRenderer")) continue;
-                try {
-                    f.setAccessible(true);
-                    Object val = f.get(v);
-                    if (val == null) continue;
-                    // Validate: does it have handleActionDown?
-                    if (findMethod(val.getClass(), "handleActionDown",
-                                    new Class<?>[]{int.class, float.class, float.class}) != null) {
-                        return val;
-                    }
-                } catch (Throwable ignore) {}
-            }
-            cls = cls.getSuperclass();
+        for (Field f : RENDERER_FIELDS.get(v.getClass())) {
+            try {
+                Object val = f.get(v);
+                if (val == null) continue;
+                // Validate: does it have handleActionDown?
+                if (findMethod(val.getClass(), "handleActionDown",
+                                new Class<?>[]{int.class, float.class, float.class}) != null) {
+                    return val;
+                }
+            } catch (Throwable ignore) {}
         }
         return null;
     }
+
+    /** A class's fields that may hold an engine renderer, found once per class. The tree walk runs on every input
+     *  event of an app with no GL renderer (it is never found, so never cached), and listing every view's declared
+     *  fields up its class chain each time was two thirds of the main thread while scrolling AnantPlay. */
+    private static final ClassValue<Field[]> RENDERER_FIELDS = new ClassValue<>() {
+        @Override protected Field[] computeValue(Class<?> type) {
+            java.util.ArrayList<Field> out = new java.util.ArrayList<>(0);
+            for (Class<?> cls = type; cls != null && cls != Object.class; cls = cls.getSuperclass()) {
+                for (Field f : cls.getDeclaredFields()) {
+                    String name = f.getName();
+                    // Heuristic: cocos2d-x stores its renderer in mRenderer.
+                    // Other engines might use `renderer` / `mGameRenderer`.
+                    if (!name.equals("mRenderer") && !name.equals("renderer")
+                        && !name.equals("mGameRenderer")) continue;
+                    try { f.setAccessible(true); out.add(f); } catch (Throwable ignore) {}
+                }
+            }
+            return out.toArray(new Field[0]);
+        }
+    };
 
     private static Method findMethod(Class<?> cls, String name, Class<?>[] params) {
         Class<?> c = cls;

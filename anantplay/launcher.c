@@ -76,6 +76,10 @@ int main(void) {
     snprintf(apk, sizeof apk, "%s/Resources/AnantPlay.apk", contents);
     setenv("MACAPK_APP_CACHE_DIR", cache, 1);
     setenv("MACAPK_CANONICAL_APP", app, 1);   // where the runtime finds its helpers: this bundle
+    // Java heap sized for AnantPlay up front: from the runtime's 128 MB start, the (Serial) collector grew the heap
+    // with full collections of 30-45 ms, and one landing mid-scroll was a visible hitch. Measured: no full collection
+    // in a session of scrolling, young pauses 1-4 ms, for ~100 MB more memory. Kept if already set (to experiment).
+    setenv("MACAPK_JVM_OPTS", "-Xms512m -XX:NewSize=128m -XX:MetaspaceSize=256m", 0);
 
     // A downloaded copy carries the quarantine mark into every file; once you allowed the app, it must not stop the
     // runtime and the WARP helper inside it ("damaged"). Clearing it is what upstream's stub does for its runtime too.
