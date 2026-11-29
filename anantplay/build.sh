@@ -33,7 +33,7 @@ fi
 # 2. The bundle: Mac.apk's, with AnantPlay's launcher, name and icon; it no longer opens APK files
 ditto "$SRC" "$OUT"
 rm -rf "$OUT/Contents/_CodeSignature" "$OUT/Contents/MacOS/MacApk" "$OUT/Contents/Resources/AppIcon.icns"
-clang -O2 -Wall -mmacosx-version-min=26.4 -o "$OUT/Contents/MacOS/AnantPlay" anantplay/launcher.c
+clang -O2 -Wall -mmacosx-version-min=26.4 -DANANTPLAY_VERSION="\"$VER\"" -o "$OUT/Contents/MacOS/AnantPlay" anantplay/launcher.c
 ln -s ../Resources/macapk-runtime "$OUT/Contents/MacOS/AnantPlay-runtime"   # the launcher starts the runtime through this (see launcher.c)
 cp "$WORK/AnantPlay.apk" "$OUT/Contents/Resources/AnantPlay.apk"
 mkdir -p "$WORK/AnantPlay.iconset"
@@ -74,3 +74,9 @@ ditto "$OUT" "$WORK/dmg/AnantPlay.app"
 ln -s /Applications "$WORK/dmg/Applications"
 hdiutil create -quiet -volname AnantPlay -srcfolder "$WORK/dmg" -ov -format UDZO build/AnantPlay-Mac.dmg
 echo "Disk image: build/AnantPlay-Mac.dmg ($(du -h build/AnantPlay-Mac.dmg | cut -f1))"
+
+# 4. What an installed app fetches to update its APK without a new runtime (launcher.c): both go on the release
+cp "$WORK/AnantPlay.apk" build/AnantPlay-Mac.apk
+printf 'version=%s\nruntime=%s\nsha256=%s\n' "$VER" "$(sed -n 's/^#define RUNTIME_LEVEL \([0-9]*\).*/\1/p' anantplay/launcher.c)" \
+  "$(shasum -a 256 build/AnantPlay-Mac.apk | cut -d' ' -f1)" > build/mac-update.txt
+echo "Update files: build/AnantPlay-Mac.apk, build/mac-update.txt ($(tr '\n' ' ' < build/mac-update.txt))"

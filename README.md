@@ -32,8 +32,10 @@ One app, `AnantPlay.app`, that opens straight into AnantPlay:
    ```
 3. **The first launch is slow** (up to a minute) while the app prepares itself. After that it starts quickly.
 
-**Updating:** download the new `AnantPlay-Mac.dmg` and drag it over the old app. Your settings, history and sources stay
-(they live in `~/Library/Application Support/AnantPlay`). The app does not update itself yet.
+**Updating:** AnantPlay itself updates on its own. At launch the app looks for a newer AnantPlay, fetches it in the
+background and uses it from the next launch. Only when a release says it needs a newer Mac app (a notification tells
+you) do you download the new `AnantPlay-Mac.dmg` and drag it over the old one. Your settings, history and sources stay
+either way (they live in `~/Library/Application Support/AnantPlay`).
 
 ## Building
 
@@ -45,6 +47,9 @@ runtime/scripts/build.sh          # the runtime
 scripts/build_launcher.sh         # Mac.apk.app, which the AnantPlay app is assembled from
 anantplay/build.sh 2.25.0         # build/AnantPlay.app and build/AnantPlay-Mac.dmg (needs Go and gh)
 ```
+
+A release of this repository is `AnantPlay-Mac.dmg` plus the two files an installed app updates from,
+`AnantPlay-Mac.apk` and `mac-update.txt` (all three made by `anantplay/build.sh`, in `build/`).
 
 `anantplay/build.sh` downloads that AnantPlay release's TV APK, builds its WARP helper for macOS from the same tag and
 swaps it into the APK, puts the runtime, the APK, the AnantPlay icon and name into one bundle, signs it ad hoc and makes
