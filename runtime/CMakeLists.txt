@@ -266,6 +266,8 @@ add_executable(macapk-runtime ${MACAPK_RUNTIME_SOURCES})
 # this link step, so ordering is already correct.
 target_link_options(macapk-runtime PRIVATE
     "-Wl,-sectcreate,__TEXT,__info_plist,${CMAKE_CURRENT_SOURCE_DIR}/macapk-runtime-info.plist")
+# Relink when the plist changes: a -sectcreate input is not a dependency CMake knows about on its own.
+set_property(TARGET macapk-runtime APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/macapk-runtime-info.plist")
 
 # v1.0.142: bake the project's VERSION string into the binary so
 # main.cpp can log it at startup without needing to locate the

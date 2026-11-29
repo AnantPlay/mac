@@ -33,8 +33,19 @@ One app, `AnantPlay.app`, that opens straight into AnantPlay:
 
 ## Building
 
-Mac.apk's [BUILDING.md](BUILDING.md) covers the toolchain and the runtime build. The AnantPlay app is assembled on top
-of that build; its script and steps are added here as they land.
+Mac.apk's [BUILDING.md](BUILDING.md) covers the toolchain (Xcode command line tools, `brew install cmake openjdk@21
+capstone apktool`) and the one-time framework build. Then:
+
+```bash
+runtime/scripts/build.sh          # the runtime
+scripts/build_launcher.sh         # Mac.apk.app, which the AnantPlay app is assembled from
+anantplay/build.sh 2.25.0         # build/AnantPlay.app and build/AnantPlay-Mac.dmg (needs Go and gh)
+```
+
+`anantplay/build.sh` downloads that AnantPlay release's TV APK, builds its WARP helper for macOS from the same tag and
+swaps it into the APK, puts the runtime, the APK, the AnantPlay icon and name into one bundle, signs it ad hoc and makes
+the disk image. Leave the version out to use the newest release. The app keeps its data in
+`~/Library/Application Support/AnantPlay` and writes its log to `~/Library/Logs/AnantPlay/anantplay.log`.
 
 ## Problems
 

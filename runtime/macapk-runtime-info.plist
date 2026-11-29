@@ -4,15 +4,15 @@
 <dict>
   <!-- EMBEDDED into macapk-runtime's __TEXT,__info_plist at link time.
        See runtime/CMakeLists.txt for why this cannot live in a bundle plist. -->
-  <key>CFBundleIdentifier</key><string>org.macapk.runtime</string>
-  <key>CFBundleName</key><string>Mac.apk</string>
+  <key>CFBundleIdentifier</key><string>io.github.anantplay.mac</string>
+  <key>CFBundleName</key><string>AnantPlay</string>
   <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>NSCameraUsageDescription</key><string>An Android app running in Mac.apk is requesting camera access.</string>
-  <key>NSMicrophoneUsageDescription</key><string>An Android app running in Mac.apk is requesting microphone access.</string>
-  <key>NSLocationWhenInUseUsageDescription</key><string>An Android app running in Mac.apk is requesting your location.</string>
-  <key>NSBluetoothAlwaysUsageDescription</key><string>An Android app running in Mac.apk is requesting Bluetooth access.</string>
-  <key>NSLocalNetworkUsageDescription</key><string>An Android app running in Mac.apk is requesting local network access.</string>
-  <key>NSPhotoLibraryUsageDescription</key><string>An Android app running in Mac.apk is requesting photo library access.</string>
-  <key>NSSpeechRecognitionUsageDescription</key><string>An Android app running in Mac.apk is requesting speech recognition.</string>
+  <key>NSCameraUsageDescription</key><string>AnantPlay is requesting camera access.</string>
+  <key>NSMicrophoneUsageDescription</key><string>AnantPlay is requesting microphone access.</string>
+  <key>NSLocationWhenInUseUsageDescription</key><string>AnantPlay is requesting your location.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>AnantPlay is requesting Bluetooth access.</string>
+  <key>NSLocalNetworkUsageDescription</key><string>AnantPlay is requesting local network access.</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>AnantPlay is requesting photo library access.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>AnantPlay is requesting speech recognition.</string>
 </dict>
 </plist>
