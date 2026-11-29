@@ -2106,8 +2106,6 @@ public class View implements android.graphics.drawable.Drawable.Callback,
             mScrollX = x;
             mScrollY = y;
             onScrollChanged(mScrollX, mScrollY, ox, oy);
-            ViewTreeObserver vto = macapkPeekTreeObserver();
-            if (vto != null) vto.dispatchOnScrollChanged();
             invalidate();
         }
     }
@@ -2822,7 +2820,16 @@ public class View implements android.graphics.drawable.Drawable.Callback,
     // Scroll-changed callback. AOSP fires it when scrollX/scrollY change.
     // RecyclerView depends on the method existing so it can call super
     // in its onScrollChanged override.
-    protected void onScrollChanged(int l, int t, int oldl, int oldt) {}
+    /** AOSP View.onScrollChanged: tells this view's OnScrollChangeListener, and marks the window so its next frame
+     *  tells the ROOT's ViewTreeObserver (AOSP: mAttachInfo.mViewScrollChanged, dispatched once in ViewRootImpl.draw).
+     *  It used to dispatch from scrollTo on the scrolled view's own observer field, which is null unless someone asked
+     *  that very view for getViewTreeObserver(): an app listening on the decor view (the usual way) never heard any
+     *  ScrollView scroll, so pictures loaded on scroll never loaded. RecyclerView calls this directly after its scrolls. */
+    protected void onScrollChanged(int l, int t, int oldl, int oldt) {
+        getViewTreeObserver().macapkScrollChanged = true;
+        if (mOnScrollChangeListener != null) mOnScrollChangeListener.onScrollChange(this, l, t, oldl, oldt);
+    }
+    private OnScrollChangeListener mOnScrollChangeListener;
 
     // Focusable-tree query (API 1+). RecyclerView ItemFocusFinder uses
     // this to figure out if anything inside the row is focusable.
@@ -3176,7 +3183,7 @@ public class View implements android.graphics.drawable.Drawable.Callback,
     /** AOSP ListenerInfo.mOnHoverListener, read by dispatchHoverEvent. Was a
      *  discard. */
     public void setOnHoverListener(OnHoverListener l) { mOnHoverListener = l; }
-    public void setOnScrollChangeListener(OnScrollChangeListener l) {}
+    public void setOnScrollChangeListener(OnScrollChangeListener l) { mOnScrollChangeListener = l; }
     public void setOnContextClickListener(OnContextClickListener l) {
         // AOSP stores it in ListenerInfo.mOnContextClickListener and
         // performContextClick() consults it; was a discard here, so the
@@ -8201,6 +8208,14 @@ public class View implements android.graphics.drawable.Drawable.Callback,
     /** The root view's own observer if one exists (no allocation), for the
      *  driver to dispatch global-layout / pre-draw / draw at the traversal points. */
     public ViewTreeObserver macapkPeekTreeObserver() { return mTreeObserver; }
+    /** Makes this (detached) view share {@code root}'s observer: listeners already on this view's move over, and later
+     *  getViewTreeObserver() calls here return the root's. For the window's stub decor, which on Android IS the root
+     *  but here sits outside the content tree (see Activity.macapkInstallContentDirect). */
+    public void macapkShareTreeObserver(View root) {
+        ViewTreeObserver to = root.getViewTreeObserver();
+        if (mTreeObserver != null && mTreeObserver != to) to.merge(mTreeObserver);
+        mTreeObserver = to;
+    }
     public android.view.Window getWindow() { return null; }
 
     /** Assigns/returns the underlying native view pointer (set by subclasses). */

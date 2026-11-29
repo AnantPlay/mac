@@ -218,6 +218,14 @@ public class ViewTreeObserver {
         }
     }
 
+    /** Set by View.onScrollChanged; the frame driver dispatches once per frame (AOSP mAttachInfo.mViewScrollChanged). */
+    boolean macapkScrollChanged;
+    public boolean macapkTakeScrollChanged() {
+        boolean c = macapkScrollChanged;
+        macapkScrollChanged = false;
+        return c;
+    }
+
     public void dispatchOnScrollChanged() {
         for (OnScrollChangedListener l : mOnScrollChangedListeners) {
             try { l.onScrollChanged(); } catch (Throwable ignored) {}

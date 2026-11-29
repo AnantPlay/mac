@@ -2142,6 +2142,9 @@ public class Activity extends ContextThemeWrapper
             // id-aliasing on subDecor. We make this view the new "decor"
             // so applyFixedSizeWindow's `mSubDecor.findViewById(16908290)`
             // routes through this view's tree.
+            if (decor != null && decor != view) {   // the stub decor's observer listeners go with it (see macapkInstallContentDirect)
+                try { decor.macapkShareTreeObserver(view); } catch (Throwable ignored) {}
+            }
             decor = view;
             // Route the view to native rendering DIRECTLY -- NOT through
             // Activity.setContentView, because AppCompatActivity.setContentView
@@ -2403,6 +2406,16 @@ public class Activity extends ContextThemeWrapper
             if (fw instanceof ActivityWindow aw) view = aw.macapkFrameRootFor(view);
         }
         this.contentView = view;
+        // Listeners on getWindow().getDecorView().getViewTreeObserver() (often added before setContentView): on Android
+        // the decor is the root, so they hear the content's layouts and scrolls. Here the content is the root and the
+        // stub decor sits outside it, so the decor shares the root's observer (else e.g. pictures loaded on scroll never load).
+        {
+            Window ow = getWindow();
+            View d = ow != null ? ow.peekDecorView() : null;
+            if (d != null && d != view) {
+                try { d.macapkShareTreeObserver(view); } catch (Throwable ignored) {}
+            }
+        }
         // The bare-surface root this install replaces (see macapkAttachBareSurfaceRoot).
         final View prevBareSurfaceRoot = bareSurfaceRoot;
         // Compose bring-up (#7): tag the content root with the activity's

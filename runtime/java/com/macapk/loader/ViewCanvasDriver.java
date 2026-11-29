@@ -1737,6 +1737,10 @@ public final class ViewCanvasDriver implements MetalSurfaceCallbacks {
             // frame to avoid a blank and let convergence happen on the next.
             try { vto.dispatchOnPreDraw(); } catch (Throwable t) { com.macapk.loader.GfxTrace.swallow("dispatchOnPreDraw", t); }
         }
+        // AOSP ViewRootImpl.draw: once per frame, when anything in the tree scrolled since the last one (View.onScrollChanged).
+        if (vto != null && vto.macapkTakeScrollChanged()) {
+            try { vto.dispatchOnScrollChanged(); } catch (Throwable t) { com.macapk.loader.GfxTrace.swallow("dispatchOnScrollChanged", t); }
+        }
         try {
             // v1.0.134: translate the canvas DOWN by the status-bar
             // height so the rootView (whose top is statusBarH in
