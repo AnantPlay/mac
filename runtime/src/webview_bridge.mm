@@ -164,6 +164,7 @@ enum {
     EV_HOST_LOST           = 18,  //  (the host view left the window; see WvHostFollowEnabled)
     EV_CONSOLE             = 19,  // a=message b=sourceUrl c=level("0".."4", ConsoleMessage.MessageLevel ordinal) i=line
     EV_RESOURCE            = 20,  // a=request url b=the requesting frame's document url (kWvResourceHookJS)
+    EV_CREATE_WINDOW       = 21,  // a=url the page asked a new window for (a pop-up, with a user gesture)
 };
 
 // android.webkit.WebViewClient ERROR_* values (AOSP constants).
@@ -908,6 +909,12 @@ static bool WvEditKeysEnabled() {
 @property (nonatomic) int viewId;
 @property (nonatomic, strong) WKWebView* wv;
 @property (nonatomic) BOOL jsEnabled;
+// The app's own document-start scripts (androidx addDocumentStartJavaScript): kept, because the user-script set is
+// rebuilt whenever the JS interfaces change.
+@property (nonatomic, strong) NSMutableArray<NSString*>* docStartScripts;
+// The hosts the app refuses in shouldInterceptRequest, as a WebKit content rule list (NativeSetBlockedHosts).
+@property (nonatomic, strong) WKContentRuleList* blockList;
+@property (nonatomic) int blockGen;
 // Rect in Android surface px + the surface dims it is relative to.
 @property (nonatomic) CGRect surfaceRect;
 @property (nonatomic) int surfaceW;
@@ -2409,7 +2416,11 @@ static const double kPendingProgrammaticTtl = 30.0;   // seconds
             return nil;
         }
     }
-    if (action.request.URL) [wv loadRequest:action.request];
+    // The app decides (WebView.macapkDispatchEvent, EV_CREATE_WINDOW): with setSupportMultipleWindows(true) its
+    // WebChromeClient.onCreateWindow is asked, as on Android (a browser app drops the ad pop-ups there); without, the
+    // address loads in this same view, as before. The page gets no window object either way (window.open() == null).
+    int viewId = self.viewId;
+    dispatch_async(g_event_queue, ^{ PostEvent(viewId, EV_CREATE_WINDOW, url, nil, nil, 0); });
     return nil;
 }
 
@@ -2846,6 +2857,87 @@ void JNICALL NativeSetBackdrop(JNIEnv*, jclass, jint viewId, jint argb, jboolean
     });
 }
 
+// androidx WebViewCompat.addDocumentStartJavaScript: a script of the app's that runs at document start in every frame.
+void JNICALL NativeAddDocStartScript(JNIEnv* env, jclass, jint viewId, jstring jJs) {
+    NSString* js = FromJString(env, jJs);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        MacApkWvHolder* h = HolderFor(viewId);
+        if (!h || !js.length) return;
+        if (!h.docStartScripts) h.docStartScripts = [NSMutableArray array];
+        [h.docStartScripts addObject:js];
+        [h.wv.configuration.userContentController
+            addUserScript:[[WKUserScript alloc] initWithSource:js
+                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                              forMainFrameOnly:NO]];
+    });
+}
+
+// WebView.onPause / onResume: the page's audio and video stop while the view is paused, as on Android.
+void JNICALL NativeSetMediaSuspended(JNIEnv*, jclass, jint viewId, jboolean suspended) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        MacApkWvHolder* h = HolderFor(viewId);
+        if (h) [h.wv setAllMediaPlaybackSuspended:(suspended == JNI_TRUE) completionHandler:nil];
+    });
+}
+
+// WebView.clearCache: the data store's HTTP cache (memory, and disk when asked).
+void JNICALL NativeClearCache(JNIEnv*, jclass, jboolean disk) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!g_data_store) return;
+        NSMutableSet* types = [NSMutableSet setWithObject:WKWebsiteDataTypeMemoryCache];
+        if (disk == JNI_TRUE) [types addObject:WKWebsiteDataTypeDiskCache];
+        [g_data_store removeDataOfTypes:types modifiedSince:[NSDate distantPast] completionHandler:^{}];
+    });
+}
+
+// The hosts the app answers with an empty response in shouldInterceptRequest (its ad filter): WKWebView cannot put
+// the app's response in place of a real one, but WebKit can refuse the request itself, so these become a content rule
+// list on this view ("block any request to this host"). Replaces the view's previous list.
+void JNICALL NativeSetBlockedHosts(JNIEnv* env, jclass, jint viewId, jobjectArray jHosts) {
+    NSMutableArray* rules = [NSMutableArray array];
+    const jsize n = jHosts ? env->GetArrayLength(jHosts) : 0;
+    NSCharacterSet* bad = [[NSCharacterSet characterSetWithCharactersInString:
+        @"abcdefghijklmnopqrstuvwxyz0123456789.-"] invertedSet];
+    for (jsize k = 0; k < n; k++) {
+        jstring e = (jstring)env->GetObjectArrayElement(jHosts, k);
+        NSString* host = e ? [FromJString(env, e) lowercaseString] : nil;
+        if (e) env->DeleteLocalRef(e);
+        if (!host.length || [host rangeOfCharacterFromSet:bad].location != NSNotFound) continue;
+        NSString* re = [NSString stringWithFormat:@"^https?://%@[:/]",
+                        [host stringByReplacingOccurrencesOfString:@"." withString:@"\\."]];
+        [rules addObject:@{@"trigger": @{@"url-filter": re}, @"action": @{@"type": @"block"}}];
+    }
+    NSData* json = rules.count ? [NSJSONSerialization dataWithJSONObject:rules options:0 error:nil] : nil;
+    NSString* text = json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        MacApkWvHolder* h = HolderFor(viewId);
+        if (!h) return;
+        const int gen = ++h.blockGen;
+        void (^swap)(WKContentRuleList*) = ^(WKContentRuleList* list) {
+            MacApkWvHolder* hh = HolderFor(viewId);
+            if (!hh || hh.blockGen != gen) return;   // a newer list is on its way
+            WKUserContentController* ucc = hh.wv.configuration.userContentController;
+            if (hh.blockList) [ucc removeContentRuleList:hh.blockList];
+            hh.blockList = list;
+            if (list) [ucc addContentRuleList:list];
+        };
+        if (!text) { swap(nil); return; }
+        [[WKContentRuleListStore defaultStore]
+            compileContentRuleListForIdentifier:[NSString stringWithFormat:@"macapk-block-%d", viewId]
+                         encodedContentRuleList:text
+                              completionHandler:^(WKContentRuleList* list, NSError* err) {
+            if (err || !list) {
+                std::fprintf(stderr, "[W] webview: id=%d block list did not compile: %s\n", viewId,
+                             err.localizedDescription.UTF8String ?: "?");
+                return;
+            }
+            std::fprintf(stderr, "[I] webview: id=%d blocking %lu hosts the app refuses\n", viewId,
+                         (unsigned long)rules.count);
+            dispatch_async(dispatch_get_main_queue(), ^{ swap(list); });
+        }];
+    });
+}
+
 void JNICALL NativeSetProxy(JNIEnv* env, jclass, jstring jHost, jint port, jobjectArray jBypass) {
     NSString* host = jHost ? FromJString(env, jHost) : nil;
     NSMutableArray<NSString*>* bypass = [NSMutableArray array];
@@ -3159,6 +3251,10 @@ void JNICALL NativeSetInjectionScript(JNIEnv* env, jclass, jint viewId, jstring 
         WvInstallConsoleScript(ucc); // and the console -> onConsoleMessage hook
         WvInstallXhrDoneOnceScript(ucc); // and XHR DONE-once
         WvInstallResourceScript(ucc); // and the request reports -> shouldInterceptRequest
+        for (NSString* ds in h.docStartScripts)   // and the app's own document-start scripts
+            [ucc addUserScript:[[WKUserScript alloc] initWithSource:ds
+                                                     injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                  forMainFrameOnly:NO]];
         if (script.length) {
             WKUserScript* us = [[WKUserScript alloc]
                   initWithSource:script
@@ -3365,6 +3461,10 @@ const JNINativeMethod kWebViewBridgeMethods[] = {
     {(char*)"nativeSetBackdrop", (char*)"(IIZ)V", (void*)NativeSetBackdrop},
     {(char*)"nativeSetFileUrlAccess", (char*)"(IZLjava/lang/String;)V", (void*)NativeSetFileUrlAccess},
     {(char*)"nativeSetProxy", (char*)"(Ljava/lang/String;I[Ljava/lang/String;)V", (void*)NativeSetProxy},
+    {(char*)"nativeAddDocStartScript", (char*)"(ILjava/lang/String;)V", (void*)NativeAddDocStartScript},
+    {(char*)"nativeSetMediaSuspended", (char*)"(IZ)V", (void*)NativeSetMediaSuspended},
+    {(char*)"nativeClearCache", (char*)"(Z)V", (void*)NativeClearCache},
+    {(char*)"nativeSetBlockedHosts", (char*)"(I[Ljava/lang/String;)V", (void*)NativeSetBlockedHosts},
     {(char*)"nativeApplySettings", (char*)"(IZLjava/lang/String;)V",
      (void*)NativeApplySettings},
     {(char*)"nativeLoadUrl", (char*)"(ILjava/lang/String;[Ljava/lang/String;)V",

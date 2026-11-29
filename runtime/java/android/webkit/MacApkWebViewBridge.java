@@ -54,6 +54,8 @@ final class MacApkWebViewBridge {
     /** 2026-11-29: a request a frame of the page made. a=url b=that frame's document url (webview_bridge.mm
      *  kWvResourceHookJS). */
     static final int EV_RESOURCE = 20;
+    /** 2026-11-29: the page asked for a new window (window.open / target=_blank, with a user gesture). a=url. */
+    static final int EV_CREATE_WINDOW = 21;
     /** MACAPK_WEBVIEW_HOST_FOLLOW, the native gate's Java half: =0 ignores
      *  EV_HOST_LOST (native does not post it then either). */
     static final boolean HOST_FOLLOW = !"0".equals(System.getenv("MACAPK_WEBVIEW_HOST_FOLLOW"));
@@ -105,6 +107,13 @@ final class MacApkWebViewBridge {
     static final boolean BACKDROP = !"0".equals(System.getenv("MACAPK_WEBVIEW_BACKDROP"));
     /** The proxy every WebView's requests go through (WebView.macapkSetProxyOverride); host null = none. */
     static native void nativeSetProxy(String host, int port, String[] bypassDomains);
+    /** A script of the app's that runs at document start in every frame (androidx addDocumentStartJavaScript). */
+    static native void nativeAddDocStartScript(int viewId, String script);
+    /** WebView.onPause / onResume: the page's media stops / may play again. */
+    static native void nativeSetMediaSuspended(int viewId, boolean suspended);
+    static native void nativeClearCache(boolean includeDiskFiles);
+    /** Requests to these hosts are refused in this view (the app's shouldInterceptRequest answered them empty). */
+    static native void nativeSetBlockedHosts(int viewId, String[] hosts);
     static native void nativeApplySettings(int viewId, boolean jsEnabled,
                                            String userAgent);
     /** File access for this view (2026-10-02). {@code fromFileUrls}:

@@ -336,7 +336,10 @@ public class WebView extends android.widget.AbsoluteLayout
     public WebBackForwardList restoreState(Bundle inState) { return new EmptyBackForwardList(); }
 
     // ----- clients / listeners -----
-    public void setWebViewClient(WebViewClient client) { this.webViewClient = client; }
+    public void setWebViewClient(WebViewClient client) {
+        this.webViewClient = client;
+        synchronized (macapkBlocked) { macapkBlockAsked = false; }   // another client: its own answers
+    }
     public WebViewClient getWebViewClient() { return webViewClient; }
     public void setWebChromeClient(WebChromeClient client) { this.webChromeClient = client; }
     public WebChromeClient getWebChromeClient() { return webChromeClient; }
@@ -546,7 +549,9 @@ public class WebView extends android.widget.AbsoluteLayout
     public void requestImageRef(Message msg) {}
 
     // ----- cache / data clearing -----
-    public void clearCache(boolean includeDiskFiles) {}
+    public void clearCache(boolean includeDiskFiles) {
+        try { MacApkWebViewBridge.nativeClearCache(includeDiskFiles); } catch (UnsatisfiedLinkError ignored) {}
+    }
     public void clearFormData() {}
     public void clearHistory() {}
     public void clearSslPreferences() {}
@@ -554,8 +559,21 @@ public class WebView extends android.widget.AbsoluteLayout
     @Deprecated public void freeMemory() {}
 
     // ----- lifecycle / timers -----
-    public void onPause() {}
-    public void onResume() {}
+    /** AOSP: "pauses any extra processing associated with this WebView and its DOM". The part an app counts on is that
+     *  the page's audio and video stop: AnantPlay pauses the page under its own player this way. Were empty. */
+    public void onPause() {
+        try { MacApkWebViewBridge.nativeSetMediaSuspended(macapkViewId, true); } catch (UnsatisfiedLinkError ignored) {}
+    }
+    public void onResume() {
+        try { MacApkWebViewBridge.nativeSetMediaSuspended(macapkViewId, false); } catch (UnsatisfiedLinkError ignored) {}
+    }
+
+    /** androidx WebViewCompat.addDocumentStartJavaScript (org.chromium.support_lib_glue.SupportLibReflectionUtil). */
+    public void macapkAddDocumentStartScript(String script) {
+        if (script == null || script.isEmpty()) return;
+        try { MacApkWebViewBridge.nativeAddDocStartScript(macapkViewId, script); }
+        catch (UnsatisfiedLinkError e) { com.macapk.loader.NativeLog.w("webview", "document-start script: " + e); }
+    }
     public void pauseTimers() {}
     public void resumeTimers() {}
     public void destroy() {
@@ -1593,6 +1611,30 @@ public class WebView extends android.widget.AbsoluteLayout
             case MacApkWebViewBridge.EV_PAGE_SCROLL:
                 macapkApplyPageScroll(a);
                 break;
+            case MacApkWebViewBridge.EV_CREATE_WINDOW: {
+                final String target = a;
+                final boolean real = target != null && !target.isEmpty() && !target.startsWith("about:");
+                if (!getSettings().supportMultipleWindows()) {   // AOSP: the pop-up loads in this same view
+                    if (real) loadUrl(target);
+                    break;
+                }
+                if (chrome == null) break;
+                // AOSP WebChromeClient.onCreateWindow: the app puts the WebView for the new window in the
+                // transport and sends the message; the window's first navigation then goes to that view, whose
+                // client is asked first (shouldOverrideUrlLoading), as for any navigation it did not start itself.
+                final WebViewTransport transport = new WebViewTransport();
+                android.os.Message msg = android.os.Message.obtain(new android.os.Handler(android.os.Looper.myLooper(), m -> {
+                    WebView w = transport.getWebView();
+                    if (w == null || !real) return true;
+                    WebViewClient wc = w.webViewClient;
+                    if (wc == null || !wc.shouldOverrideUrlLoading(w, macapkMakeRequest(target, "GET", "main,gesture")))
+                        w.loadUrl(target);
+                    return true;
+                }));
+                msg.obj = transport;
+                chrome.onCreateWindow(this, false, true, msg);
+                break;
+            }
             case MacApkWebViewBridge.EV_RESOURCE:
                 if (client != null && a != null) macapkReportRequest(client, a, b);
                 break;
@@ -1693,9 +1735,106 @@ public class WebView extends android.widget.AbsoluteLayout
             @Override public Map<String, String> getRequestHeaders() { return headers; }
         };
         sInterceptThread.execute(() -> {
-            try { client.shouldInterceptRequest(WebView.this, req); }
-            catch (Throwable t) { com.macapk.loader.NativeLog.w("webview", "shouldInterceptRequest threw: " + t); }
+            try {
+                macapkAskLearned(client);
+                macapkNoteAnswer(uri.getHost(), macapkRefused(client.shouldInterceptRequest(WebView.this, req)));
+            } catch (Throwable t) { com.macapk.loader.NativeLog.w("webview", "shouldInterceptRequest threw: " + t); }
         });
+    }
+
+    // ---- The app's request filter, applied (AnantPlay, 2026-11-29) ----
+    // An app that answers a request with an EMPTY response in shouldInterceptRequest is refusing it (an ad filter).
+    // The answer cannot be put in place of the real response here, but WebKit can refuse requests to a host itself
+    // (a content rule list: MacApkWebViewBridge.nativeSetBlockedHosts). So the hosts the app refuses are remembered
+    // (per app, in its files dir), each view asks its client about the remembered hosts once ("would you refuse a
+    // request to this host?": the app's setting and the site it is on decide, as they would on a device), and the
+    // ones it still refuses are blocked in that view. A host the app later lets through is unblocked.
+    // ⚠ The first request ever made to a host the app refuses still goes out: it is how the host is learned.
+    private static final java.util.Set<String> sLearnedHosts = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static boolean sLearnedLoaded;
+    private final java.util.Set<String> macapkBlocked = new java.util.HashSet<>();   // refused by this view's client
+    private boolean macapkBlockAsked, macapkBlockPushPending;
+
+    private java.io.File macapkLearnedFile() {
+        try { return new java.io.File(getContext().getFilesDir(), "macapk_webview_refused_hosts.txt"); }
+        catch (RuntimeException e) { return null; }
+    }
+
+    private static boolean macapkRefused(WebResourceResponse r) {
+        if (r == null) return false;
+        try { java.io.InputStream d = r.getData(); return d == null || d.available() == 0; }
+        catch (java.io.IOException e) { return false; }
+    }
+
+    /** Once per client: which of the remembered hosts does it refuse? Intercept thread. */
+    private void macapkAskLearned(WebViewClient client) {
+        synchronized (macapkBlocked) {
+            if (macapkBlockAsked) return;
+            macapkBlockAsked = true;
+            macapkBlocked.clear();
+        }
+        synchronized (sLearnedHosts) {
+            if (!sLearnedLoaded) {
+                sLearnedLoaded = true;
+                java.io.File f = macapkLearnedFile();
+                try { if (f != null && f.exists()) sLearnedHosts.addAll(java.nio.file.Files.readAllLines(f.toPath())); }
+                catch (java.io.IOException ignored) {}
+                sLearnedHosts.remove("");
+            }
+        }
+        final String ua = getSettings().getUserAgentString();
+        for (String host : sLearnedHosts) {
+            final Uri u = Uri.parse("https://" + host + "/");
+            WebResourceRequest probe = new WebResourceRequest() {
+                @Override public Uri getUrl() { return u; }
+                @Override public boolean isForMainFrame() { return false; }
+                @Override public boolean isRedirect() { return false; }
+                @Override public boolean hasGesture() { return false; }
+                @Override public String getMethod() { return "GET"; }
+                @Override public Map<String, String> getRequestHeaders() {
+                    Map<String, String> h = new HashMap<>();
+                    if (ua != null) h.put("User-Agent", ua);
+                    return h;
+                }
+            };
+            boolean refused;
+            try { refused = macapkRefused(client.shouldInterceptRequest(this, probe)); } catch (Throwable t) { refused = false; }
+            if (refused) synchronized (macapkBlocked) { macapkBlocked.add(host); }
+        }
+        macapkPushBlocked();
+    }
+
+    /** The client's answer for a request to this host. Intercept thread. */
+    private void macapkNoteAnswer(String host, boolean refused) {
+        if (host == null || host.isEmpty()) return;
+        host = host.toLowerCase(java.util.Locale.ROOT);
+        boolean changed;
+        synchronized (macapkBlocked) { changed = refused ? macapkBlocked.add(host) : macapkBlocked.remove(host); }
+        if (refused && sLearnedHosts.add(host)) {
+            java.io.File f = macapkLearnedFile();
+            try {
+                if (f != null) java.nio.file.Files.writeString(f.toPath(), host + "\n", java.nio.file.StandardOpenOption.CREATE,
+                        java.nio.file.StandardOpenOption.APPEND);
+            } catch (java.io.IOException ignored) {}
+        }
+        if (changed) macapkPushBlocked();
+    }
+
+    /** Sends this view's refused hosts to WebKit, at most once in 300 ms (a page's ads arrive in a burst). */
+    private void macapkPushBlocked() {
+        synchronized (macapkBlocked) {
+            if (macapkBlockPushPending) return;
+            macapkBlockPushPending = true;
+        }
+        Looper l = getWebViewLooper();
+        new android.os.Handler(l != null ? l : Looper.getMainLooper()).postDelayed(() -> {
+            String[] hosts;
+            synchronized (macapkBlocked) {
+                macapkBlockPushPending = false;
+                hosts = macapkBlocked.toArray(new String[0]);
+            }
+            try { MacApkWebViewBridge.nativeSetBlockedHosts(macapkViewId, hosts); } catch (UnsatisfiedLinkError ignored) {}
+        }, 300);
     }
 
     private WebResourceRequest macapkMakeRequest(String reqUrl, String method,

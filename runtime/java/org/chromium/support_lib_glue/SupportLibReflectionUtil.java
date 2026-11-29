@@ -13,8 +13,9 @@ import java.util.concurrent.Executor;
  * WebView.getWebViewClassLoader() and calling createWebViewProviderFactory() (WebViewGlueCommunicator). The class was
  * missing here, so every WebViewFeature.isFeatureSupported(...) answered false.
  *
- * One feature is served: PROXY_OVERRIDE (ProxyController.setProxyOverride / clearProxyOverride), on the WKWebView data
- * store's proxy configuration. An app that sends its own requests through a proxy and could not send the WebView's the
+ * Two features are served. DOCUMENT_START_SCRIPT (WebViewCompat.addDocumentStartJavaScript) is a WKUserScript in every
+ * frame. PROXY_OVERRIDE (ProxyController.setProxyOverride / clearProxyOverride) is the WKWebView data store's proxy
+ * configuration. An app that sends its own requests through a proxy and could not send the WebView's the
  * same way had the two leave from different addresses: AnantPlay's player (through WARP) was refused with 403 by a
  * stream server that had given the link to the page (direct).
  *
@@ -29,8 +30,10 @@ public final class SupportLibReflectionUtil {
 
     /** WebViewProviderFactoryBoundaryInterface. The numbered name is the one the library looks for. */
     private static final InvocationHandler FACTORY = (proxy, m, a) -> switch (m.getName()) {
-        case "getSupportedFeatures" -> new String[]{"PROXY_OVERRIDE", "PROXY_OVERRIDE:3"};
+        case "getSupportedFeatures" -> new String[]{"PROXY_OVERRIDE", "PROXY_OVERRIDE:3",
+                "DOCUMENT_START_SCRIPT", "DOCUMENT_START_SCRIPT:1"};
         case "getProxyController" -> SupportLibReflectionUtil.PROXY;
+        case "createWebView" -> webView((android.webkit.WebView) a[0]);
         default -> objectMethod(proxy, m, a, "WebViewProviderFactory");
     };
 
@@ -72,6 +75,19 @@ public final class SupportLibReflectionUtil {
                 return objectMethod(proxy, m, a, "ProxyController");
         }
     };
+
+    /** WebViewProviderBoundaryInterface for one WebView: addDocumentStartJavaScript(String script, String[] allowedOrigins)
+     *  runs the script at document start in every frame (the origin rules are not applied: the one app here passes "*").
+     *  It returns a ScriptHandlerBoundaryInterface, whose remove() is not served (the script stays for the view's life). */
+    private static InvocationHandler webView(final android.webkit.WebView view) {
+        return (proxy, m, a) -> switch (m.getName()) {
+            case "addDocumentStartJavaScript" -> {
+                view.macapkAddDocumentStartScript((String) a[0]);
+                yield (InvocationHandler) (p2, m2, a2) -> m2.getName().equals("remove") ? null : objectMethod(p2, m2, a2, "ScriptHandler");
+            }
+            default -> objectMethod(proxy, m, a, "WebViewProvider");
+        };
+    }
 
     private static Object objectMethod(Object proxy, Method m, Object[] a, String what) {
         switch (m.getName()) {
