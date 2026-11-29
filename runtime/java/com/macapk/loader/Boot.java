@@ -597,6 +597,28 @@ public final class Boot {
         return CODE_DIR_OURS.contains(name) || name.startsWith(".macapk");
     }
 
+    /**
+     * The data folder named by the package alone. The first time, the app's settings are in folders named package_version from
+     * before: the one with the most saved settings becomes this folder (the newest when they tie), so an update that started
+     * empty gets back what the version before it had. The other old folders are left where they are.
+     */
+    static String dataDirByPackage(File dataRoot, String pkg) {
+        File stable = new File(dataRoot, pkg);
+        if (stable.exists()) return pkg;
+        File best = null;
+        long bestSize = -1;
+        File[] all = dataRoot.listFiles();
+        for (File d : all == null ? new File[0] : all) {
+            if (!d.isDirectory() || !d.getName().startsWith(pkg + "_")) continue;
+            long size = 0;
+            File[] prefs = new File(d, "shared_prefs").listFiles();
+            for (File f : prefs == null ? new File[0] : prefs) size += f.length();
+            if (size > bestSize || size == bestSize && best != null && d.lastModified() > best.lastModified()) { best = d; bestSize = size; }
+        }
+        if (best != null) NativeLog.i(TAG, "data dir: " + best.getName() + " becomes " + pkg + (best.renameTo(stable) ? "" : " (could not be moved)"));
+        return pkg;
+    }
+
     /** v1.0.1641: move what the app wrote into its CODE dir (through the old,
      *  wrong ApplicationInfo.dataDir) into its DATA dir, which is where that field
      *  points from now on. Rename per top-level entry when the data dir has no such
@@ -1879,6 +1901,10 @@ public final class Boot {
         // Unity title (Crossy Road) loaded its engine but rendered only the
         // camera clear -- a flat blue window.)
         String dataSubdir = new File(appDir).getName();
+        // AnantPlay for Mac (MACAPK_DATA_BY_PACKAGE=1, set by its launcher): the bundle holds ONE app, updated in place, so its
+        // data lives in one folder named by the package. A folder per version gave every update empty settings.
+        if ("1".equals(System.getenv("MACAPK_DATA_BY_PACKAGE")))
+            dataSubdir = dataDirByPackage(new File(androidRoot, "data/data"), manifest.packageName);
         File persistentDataDir = new File(androidRoot,
                 "data/data/" + dataSubdir);
         android.app.LocaleManager.macapkRestoreApplicationLocales(

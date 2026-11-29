@@ -45,7 +45,7 @@ static int run(char *const argv[]) {
 #ifndef ANANTPLAY_VERSION
 #define ANANTPLAY_VERSION "0"   // the version of the APK in the bundle (anantplay/build.sh passes it)
 #endif
-#define RUNTIME_LEVEL 1         // raise when an APK starts to need something new from the runtime in this bundle
+#define RUNTIME_LEVEL 2         // raise when an APK starts to need something new from the runtime in this bundle
 
 // a.b.c compared as numbers: <0, 0, >0
 static int vercmp(const char *a, const char *b) {
@@ -153,6 +153,9 @@ int main(void) {
     // Back on the first screen does nothing. Android sends the app to the background there, which the runtime does by
     // hiding the app: on a Mac the window just vanished, which looked like a crash.
     setenv("MACAPK_ROOT_BACK", "stay", 0);
+    // One data folder for the app, whatever its version: the runtime's folder per version (made for keeping two versions of
+    // a game side by side) started every update with empty settings.
+    setenv("MACAPK_DATA_BY_PACKAGE", "1", 1);
 
     // A newer APK fetched by an earlier launch is the one to run. One that is not newer than the bundle's (a new
     // AnantPlay for Mac was installed over this one) is thrown away.
