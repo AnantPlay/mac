@@ -3,7 +3,8 @@
 **AnantPlay on Apple Silicon Macs, as a real Mac app.** No emulator and no virtual machine: AnantPlay runs on
 [Mac.apk](https://github.com/kksimp/Mac.apk), which runs Android apps directly on macOS.
 
-> **Work in progress.** There is no release yet. Mac.apk itself is alpha software, so expect rough edges.
+> **Early days.** Mac.apk itself is alpha software, so expect rough edges. A release carries the version of the
+> AnantPlay it contains.
 
 ## What's inside
 
@@ -30,6 +31,9 @@ One app, `AnantPlay.app`, that opens straight into AnantPlay:
    xattr -dr com.apple.quarantine /Applications/AnantPlay.app
    ```
 3. **The first launch is slow** (up to a minute) while the app prepares itself. After that it starts quickly.
+
+**Updating:** download the new `AnantPlay-Mac.dmg` and drag it over the old app. Your settings, history and sources stay
+(they live in `~/Library/Application Support/AnantPlay`). The app does not update itself yet.
 
 ## Building
 

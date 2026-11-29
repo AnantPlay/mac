@@ -4,6 +4,7 @@
 #
 # Needs: the Mac.apk build done first (runtime/scripts/build.sh, then scripts/build_launcher.sh), Go, gh.
 # Usage: anantplay/build.sh [version]     version of AnantPlay to embed, e.g. 2.25.0 (default: its newest release)
+#        ANANTPLAY_APK=<TV APK> ANANTPLAY_SRC=<source tree> anantplay/build.sh <version>     an APK built locally
 set -e
 cd "$(dirname "$0")/.."
 SRC=build/Mac.apk.app
@@ -17,10 +18,16 @@ rm -rf "$OUT" "$WORK"
 mkdir -p "$WORK/lib/arm64-v8a"
 
 # 1. The APK, with the macOS WARP helper built from the same release's source
-gh release download "v$VER" -R AnantPlay/android -p "AnantPlay-TV-v$VER.apk" -D "$WORK"
-git clone -q --depth 1 --branch "v$VER" https://github.com/AnantPlay/android "$WORK/android"
-(cd "$WORK/android/warp" && GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o ../../lib/arm64-v8a/libwarp.so .)
-cp "$WORK/AnantPlay-TV-v$VER.apk" "$WORK/AnantPlay.apk"
+# (to try an APK that is not released yet: ANANTPLAY_APK=<a TV APK> ANANTPLAY_SRC=<its source tree>)
+if [ -n "$ANANTPLAY_APK" ]; then
+  cp "$ANANTPLAY_APK" "$WORK/AnantPlay.apk"
+  (cd "$ANANTPLAY_SRC/warp" && GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o "$OLDPWD/$WORK/lib/arm64-v8a/libwarp.so" .)
+else
+  gh release download "v$VER" -R AnantPlay/android -p "AnantPlay-TV-v$VER.apk" -D "$WORK"
+  git clone -q --depth 1 --branch "v$VER" https://github.com/AnantPlay/android "$WORK/android"
+  (cd "$WORK/android/warp" && GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o ../../lib/arm64-v8a/libwarp.so .)
+  cp "$WORK/AnantPlay-TV-v$VER.apk" "$WORK/AnantPlay.apk"
+fi
 (cd "$WORK" && zip -q -0 AnantPlay.apk lib/arm64-v8a/libwarp.so)
 
 # 2. The bundle: Mac.apk's, with AnantPlay's launcher, name and icon; it no longer opens APK files
