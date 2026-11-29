@@ -2464,9 +2464,11 @@ public final class TouchDispatcher {
         final float scale = macapkBackingScale();
         final float px = x * scale, py = (viewH - y) * scale;
         final MotionEvent ev = wheelEvent(px, py, vscroll, hscroll);
+        final boolean loop = routeToLoop(a);
         Runnable r = taken ? () -> deliverToTakenInputQueue(a, ev)
-                           : () -> deliverWheelToWindows(a, ev);
-        if (routeToLoop(a)) loopHandler().post(r); else r.run();
+                   : WHEEL_SMOOTH && loop ? () -> glideAdd(a, px, py, vscroll, hscroll)
+                   : () -> deliverWheelToWindows(a, ev);
+        if (loop) loopHandler().post(r); else r.run();
         return true;
     }
 
@@ -2501,6 +2503,65 @@ public final class TouchDispatcher {
 
     static final boolean WHEEL_SCROLL_EVENT =
         !"0".equals(System.getenv("MACAPK_WHEEL_SCROLL_EVENT"));
+
+    /** Smooth mouse wheel (AnantPlay; MACAPK_WHEEL_SMOOTH, default ON; =0 = one ACTION_SCROLL per notch). A notch
+     *  scrolls a list by its scroll factor (64 dp) in one frame, so a spin was a run of jumps, about 25 a second.
+     *  Android delivers it that way too, but a wheel on a Mac is expected to glide. So a notch's scroll is handed out
+     *  over the next frames as small ACTION_SCROLL steps: one per vsync, from a main-loop Choreographer frame
+     *  callback (it runs right before that frame's traversal, so every frame shows its step), easing out (tau 35 ms:
+     *  most of a notch in ~100 ms). Notches that come faster add to what is left, so a spin is one motion. Steps are
+     *  whole pixels of the scroll factor: RecyclerView and ScrollView truncate axis x factor to an int, which would
+     *  drop most of a small step. Loop thread only. */
+    static final boolean WHEEL_SMOOTH = !"0".equals(System.getenv("MACAPK_WHEEL_SMOOTH"));
+    private static float sGlideLeftV, sGlideLeftH;   // pixels still to scroll, in the AXIS_VSCROLL / HSCROLL sense
+    private static float sGlideX, sGlideY;           // the pointer at the last notch
+    private static Activity sGlideActivity;
+    private static long sGlideLastNs;
+    private static boolean sGlidePosted;
+
+    private static void glideAdd(Activity a, float px, float py, float vscroll, float hscroll) {
+        if (a != sGlideActivity) sGlideLeftV = sGlideLeftH = 0f;
+        sGlideActivity = a;
+        sGlideX = px;
+        sGlideY = py;
+        final android.view.ViewConfiguration vc = android.view.ViewConfiguration.get(a);
+        sGlideLeftV += vscroll * vc.getScaledVerticalScrollFactor();
+        sGlideLeftH += hscroll * vc.getScaledHorizontalScrollFactor();
+        if (!sGlidePosted) {
+            sGlidePosted = true;
+            sGlideLastNs = 0;
+            android.view.Choreographer.getInstance().postFrameCallback(GLIDE);
+        }
+    }
+
+    private static final android.view.Choreographer.FrameCallback GLIDE = new android.view.Choreographer.FrameCallback() {
+        @Override public void doFrame(long nanos) {
+            final double dt = sGlideLastNs == 0 ? 16.7e6 : Math.max(0, nanos - sGlideLastNs);
+            sGlideLastNs = nanos;
+            final float k = (float) (1.0 - Math.exp(-dt / 35e6));
+            final int sv = glideStep(sGlideLeftV, k), sh = glideStep(sGlideLeftH, k);
+            if (sv == 0 && sh == 0) { sGlidePosted = false; return; }
+            sGlideLeftV -= sv;
+            sGlideLeftH -= sh;
+            final android.view.ViewConfiguration vc = android.view.ViewConfiguration.get(sGlideActivity);
+            deliverWheelToWindows(sGlideActivity, wheelEvent(sGlideX, sGlideY,
+                    glideAxis(sv, vc.getScaledVerticalScrollFactor()),
+                    glideAxis(sh, vc.getScaledHorizontalScrollFactor())));
+            android.view.Choreographer.getInstance().postFrameCallback(this);
+        }
+    };
+
+    /** This frame's whole-pixel share of what is left; at least 1 px while half a pixel or more is left, so it lands. */
+    static int glideStep(float left, float k) {
+        if (Math.abs(left) < 0.5f) return 0;
+        final int s = Math.round(left * k);
+        return s != 0 ? s : (left > 0 ? 1 : -1);
+    }
+
+    /** The axis value that scrolls px whole pixels: nudged past it, so (int) (axis * factor) is px and not px - 1. */
+    static float glideAxis(int px, float factor) {
+        return px == 0 ? 0f : (px + Math.signum(px) * 0.01f) / factor;
+    }
 
     static boolean hasTakenInputQueue(Activity a) {
         if (a == null) return false;
