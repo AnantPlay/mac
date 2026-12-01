@@ -45,7 +45,7 @@ static int run(char *const argv[]) {
 #ifndef ANANTPLAY_VERSION
 #define ANANTPLAY_VERSION "0"   // the version of the APK in the bundle (anantplay/build.sh passes it)
 #endif
-#define RUNTIME_LEVEL 2         // raise when an APK starts to need something new from the runtime in this bundle
+#define RUNTIME_LEVEL 3         // raise when an APK starts to need something new from the runtime in this bundle
 
 // a.b.c compared as numbers: <0, 0, >0
 static int vercmp(const char *a, const char *b) {
