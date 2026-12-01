@@ -6119,6 +6119,14 @@ void CocoaMoveTaskToFront() {
     });
 }
 
+void CocoaSetWindowFullScreen(bool on) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!g_placeholder_window || window_is_fullscreen() == on) return;
+        std::fprintf(stderr, "[I] cocoa: requestFullscreenMode -> %s\n", on ? "entering" : "leaving");
+        [g_placeholder_window toggleFullScreen:nil];
+    });
+}
+
 // FLAG_SECURE mirror entry (see "FLAG_SECURE -> NSWindow.sharingType" near the
 // top of this file). Any thread; the AppKit work runs on the main thread, and
 // the LATEST request wins when pushes race (the block re-reads the atomic).

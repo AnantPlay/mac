@@ -5006,27 +5006,32 @@ public class Activity extends ContextThemeWrapper
 
     /** AOSP requestFullscreenMode(int, OutcomeReceiver): asks the window
      *  manager to move this activity into or out of fullscreen on a freeform /
-     *  desktop display, delivering the verdict to the receiver. AOSP's
-     *  FullscreenRequestHandler answers with an error when the activity is not
-     *  in a multi-window mode that supports the request -- we are never in one
-     *  (isInMultiWindowMode() is false), so deliver that same error. Validate
-     *  the request value first, as AOSP does, and always call the receiver
-     *  exactly once so a caller awaiting it is never left hanging. */
+     *  desktop display, delivering the verdict to the receiver. A Mac window is
+     *  that desktop window: the request becomes native macOS full screen (what
+     *  the green button does; asking for the state it is in does nothing).
+     *  Validate the request value first, as AOSP does, and always call the
+     *  receiver exactly once so a caller awaiting it is never left hanging. */
     public void requestFullscreenMode(int request,
             android.os.OutcomeReceiver<Void, Throwable> approvalCallback) {
         if (request != FULLSCREEN_MODE_REQUEST_ENTER
                 && request != FULLSCREEN_MODE_REQUEST_EXIT) {
             throw new IllegalArgumentException("Requested mode is invalid: " + request);
         }
+        Throwable failed = null;
+        try {
+            NativeCocoa.setWindowFullScreen(request == FULLSCREEN_MODE_REQUEST_ENTER);
+        } catch (Throwable t) {   // no native window side (headless tests)
+            failed = t;
+        }
         if (approvalCallback == null) return;
         final android.os.OutcomeReceiver<Void, Throwable> cb = approvalCallback;
-        final Throwable err = new IllegalStateException(
-                "The activity is not in a multi-windowing mode that supports fullscreen request");
+        final Throwable err = failed;
+        Runnable answer = () -> { if (err == null) cb.onResult(null); else cb.onError(err); };
         try {
             Looper main = Looper.getMainLooper();
-            if (main != null) { new Handler(main).post(() -> cb.onError(err)); return; }
+            if (main != null) { new Handler(main).post(answer); return; }
         } catch (Throwable ignored) {}
-        cb.onError(err);
+        answer.run();
     }
 
     /** AOSP requestOpenInBrowserEducation(): asks the desktop-windowing shell

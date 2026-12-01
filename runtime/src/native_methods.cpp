@@ -470,6 +470,7 @@ void Cocoa_debugQuitGesture(JNIEnv* env, jclass, jstring kind_j) {
 }
 
 void Cocoa_moveTaskToBack(JNIEnv*, jclass) { macapk::CocoaMoveTaskToBack(); }
+void Cocoa_setWindowFullScreen(JNIEnv*, jclass, jboolean on) { macapk::CocoaSetWindowFullScreen(on == JNI_TRUE); }
 void Cocoa_moveTaskToFront(JNIEnv*, jclass) { macapk::CocoaMoveTaskToFront(); }
 void Cocoa_releaseRenderer(JNIEnv*, jclass, jlong view) {
     macapk::CocoaMetalSurfaceReleaseRenderer(reinterpret_cast<void*>(view));
@@ -866,6 +867,8 @@ const JNINativeMethod kNativeCocoaMethods[] = {
      reinterpret_cast<void*>(Cocoa_quitBackstopExit)},
     {const_cast<char*>("moveTaskToBack"),         const_cast<char*>("()V"),
      reinterpret_cast<void*>(Cocoa_moveTaskToBack)},
+    {const_cast<char*>("setWindowFullScreen"),    const_cast<char*>("(Z)V"),
+     reinterpret_cast<void*>(Cocoa_setWindowFullScreen)},
     {const_cast<char*>("moveTaskToFront"),        const_cast<char*>("()V"),
      reinterpret_cast<void*>(Cocoa_moveTaskToFront)},
     {const_cast<char*>("releaseRenderer"),        const_cast<char*>("(J)V"),

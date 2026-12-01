@@ -255,6 +255,9 @@ public final class NativeCocoa {
      *  Unhiding it calls ActivityHost.macapkTaskToFront. */
     public static native void moveTaskToBack();
 
+    /** Activity.requestFullscreenMode: native macOS full screen on or off (the green button's toggle). */
+    public static native void setWindowFullScreen(boolean on);
+
     /** A launch arrived while the task was in the back: unhide the app. */
     public static native void moveTaskToFront();
 

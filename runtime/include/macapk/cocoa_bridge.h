@@ -307,6 +307,9 @@ void CocoaQuitBackstopExit();
 void CocoaMoveTaskToBack();
 // A launch arrived while the task was in the back: unhide the app.
 void CocoaMoveTaskToFront();
+// Activity.requestFullscreenMode: native macOS full screen on or off, as the green button does.
+// Any thread; asking for the state the window is already in does nothing.
+void CocoaSetWindowFullScreen(bool on);
 // v1.0.1643: a superseded canvas-path MTKView drops its Java renderer (pauses,
 // loses its delegate, deletes the JNI global ref) so the old screen is freed.
 void CocoaMetalSurfaceReleaseRenderer(void* metal_view);

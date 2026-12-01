@@ -1627,6 +1627,7 @@ public final class ActivityHost {
                 // class in the hierarchy declares one.
                 runTolerant(a, "onRestart", new Class<?>[0], new Object[0]);
                 runTolerant(a, "onStart",   new Class<?>[0], new Object[0]);
+                macapkCoverWebViews(a, false);
                 driveLifecycleTo(a, "STARTED");
                 if (app != null) app.dispatchActivityStarted(a);
                 a.macapkDispatchFragmentState(android.app.FragmentManagerImpl.STARTED);
@@ -4103,6 +4104,19 @@ public final class ActivityHost {
         } catch (Throwable ignored) {}
     }
 
+    /** The WebViews of a covered (stopped) activity leave the screen, and come back with it. */
+    private static void macapkCoverWebViews(Activity a, boolean covered) {
+        try { macapkCoverWebViews(a.macapkContentView(), covered); }   // the content root (not under getDecorView here)
+        catch (Throwable t) { NativeLog.w(TAG, "cover web views of " + a.getClass().getName() + ": " + t); }
+    }
+    private static void macapkCoverWebViews(android.view.View v, boolean covered) {
+        if (v instanceof android.webkit.WebView) ((android.webkit.WebView) v).macapkSetCovered(covered);
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) macapkCoverWebViews(g.getChildAt(i), covered);
+        }
+    }
+
     private static void stopForNewTop(Activity outgoing) {
         if (outgoing == null || outgoing.isFinishing()) return;
         if (NO_STOP_COVERED) {
@@ -4118,6 +4132,7 @@ public final class ActivityHost {
             + " (covered by the new top)");
         try {
             runTolerant(outgoing, "onStop", new Class<?>[0], new Object[0]);
+            macapkCoverWebViews(outgoing, true);
             driveLifecycleEvent(outgoing, EV_ON_STOP, "ON_STOP");
             if (app != null) app.dispatchActivityStopped(outgoing);
             outgoing.macapkDispatchFragmentState(

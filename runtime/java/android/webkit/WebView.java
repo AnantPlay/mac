@@ -78,6 +78,8 @@ public class WebView extends android.widget.AbsoluteLayout
     // Last frame pushed to native, so per-draw pushes are change-gated.
     private int macapkLastX = Integer.MIN_VALUE, macapkLastY, macapkLastW, macapkLastH;
     private boolean macapkLastVisible;
+    // Its activity is covered by another (stopped): the page leaves the screen.
+    private boolean macapkCovered;
     // The last settings snapshot applied, so loads pick up setting changes.
     private boolean macapkLastJsEnabled;
     private String macapkLastUa;
@@ -1398,6 +1400,17 @@ public class WebView extends android.widget.AbsoluteLayout
         macapkLastX = Integer.MIN_VALUE;
     }
 
+    /** ActivityHost: this view's activity was covered by a new top (onStop) or came back
+     *  (onRestart). A stopped activity's window is not on screen on a device; without this
+     *  the covered page stayed up, re-hosted on the new top's view at the video plane's
+     *  z (0.25), and covered a later player's video (AnantPlay: second player grey). */
+    public void macapkSetCovered(boolean covered) {
+        if (macapkCovered == covered) return;
+        macapkCovered = covered;
+        com.macapk.loader.NativeLog.i("webview", "id=" + macapkViewId + (covered ? " covered: off screen" : " uncovered") + " peer=" + macapkPeerCreated);
+        macapkPushFrame(true);
+    }
+
     private void macapkPushFrame(boolean force) {
         if (!macapkPeerCreated) return;
         int[] loc = new int[2];
@@ -1407,7 +1420,7 @@ public class WebView extends android.widget.AbsoluteLayout
             return;
         }
         int w = getWidth(), h = getHeight();
-        boolean visible = isShown() && w > 0 && h > 0;
+        boolean visible = !macapkCovered && isShown() && w > 0 && h > 0;
         if (!force && loc[0] == macapkLastX && loc[1] == macapkLastY
                 && w == macapkLastW && h == macapkLastH
                 && visible == macapkLastVisible) {
