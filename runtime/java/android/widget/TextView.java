@@ -3296,9 +3296,62 @@ public class TextView extends View
                     if (kl.onKeyDown(this, getEditableText(), keyCode, ev)) return true;
                 } catch (Throwable ignore) {}
             }
+            if (MACAPK_TEXT_CARET && macapkMoveCaret(keyCode, ev)) return true;
             if (macapkHandleSoftKey(ev != null ? ev.getUnicodeChar() : 0, keyCode, ev)) return true;
         }
         return super.onKeyDown(keyCode, ev);
+    }
+
+    /** AOSP ArrowKeyMovementMethod.handleMovementKey (android14 :67-155) as a Mac keyboard needs it: the arrows move the
+     *  caret, Shift extends the selection, Cmd goes to the line's start or end, Option jumps a word (the Mac's own keys
+     *  for those; AOSP uses Alt for the line and Ctrl for the word, Ctrl kept too). Home and End go to the line's ends.
+     *  A key the caret cannot follow (Left at the start, Down on the last line at the end) returns false, so focus moves
+     *  on, as on a device. Before this nothing here handled them and a field ignored every arrow. */
+    private boolean macapkMoveCaret(int keyCode, android.view.KeyEvent ev) {
+        android.text.Layout layout = getLayout();
+        android.text.Editable buf = getEditableText();
+        if (layout == null || buf == null) return false;
+        boolean shift = ev != null && ev.isShiftPressed(), line = ev != null && ev.isMetaPressed();
+        boolean word = ev != null && (ev.isAltPressed() || ev.isCtrlPressed());
+        switch (keyCode) {
+            case android.view.KeyEvent.KEYCODE_DPAD_LEFT:
+            case android.view.KeyEvent.KEYCODE_DPAD_RIGHT: {
+                boolean left = keyCode == android.view.KeyEvent.KEYCODE_DPAD_LEFT;
+                if (word) {
+                    int at = android.text.Selection.getSelectionEnd(buf), to = macapkWordEdge(buf, at, left);
+                    if (to == at) return false;
+                    if (shift) android.text.Selection.extendSelection(buf, to); else android.text.Selection.setSelection(buf, to);
+                    return true;
+                }
+                if (line) return left ? (shift ? android.text.Selection.extendToLeftEdge(buf, layout) : android.text.Selection.moveToLeftEdge(buf, layout))
+                    : (shift ? android.text.Selection.extendToRightEdge(buf, layout) : android.text.Selection.moveToRightEdge(buf, layout));
+                return left ? (shift ? android.text.Selection.extendLeft(buf, layout) : android.text.Selection.moveLeft(buf, layout))
+                    : (shift ? android.text.Selection.extendRight(buf, layout) : android.text.Selection.moveRight(buf, layout));
+            }
+            case android.view.KeyEvent.KEYCODE_DPAD_UP:
+                return shift ? android.text.Selection.extendUp(buf, layout) : android.text.Selection.moveUp(buf, layout);
+            case android.view.KeyEvent.KEYCODE_DPAD_DOWN:
+                return shift ? android.text.Selection.extendDown(buf, layout) : android.text.Selection.moveDown(buf, layout);
+            case android.view.KeyEvent.KEYCODE_MOVE_HOME:
+                return shift ? android.text.Selection.extendToLeftEdge(buf, layout) : android.text.Selection.moveToLeftEdge(buf, layout);
+            case android.view.KeyEvent.KEYCODE_MOVE_END:
+                return shift ? android.text.Selection.extendToRightEdge(buf, layout) : android.text.Selection.moveToRightEdge(buf, layout);
+            default:
+                return false;
+        }
+    }
+
+    /** Where Option+arrow lands: past the spaces next to the caret, then past the word (letters and digits) after them. */
+    static int macapkWordEdge(CharSequence t, int at, boolean left) {
+        int i = Math.max(0, Math.min(at, t.length()));
+        if (left) {
+            while (i > 0 && !Character.isLetterOrDigit(t.charAt(i - 1))) i--;
+            while (i > 0 && Character.isLetterOrDigit(t.charAt(i - 1))) i--;
+        } else {
+            while (i < t.length() && !Character.isLetterOrDigit(t.charAt(i))) i++;
+            while (i < t.length() && Character.isLetterOrDigit(t.charAt(i))) i++;
+        }
+        return i;
     }
 
     /** The UP half of the above. AOSP routes it to the same listener

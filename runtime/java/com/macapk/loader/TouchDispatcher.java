@@ -3431,13 +3431,11 @@ public final class TouchDispatcher {
     /** AOSP ViewRootImpl.performFocusNavigation (android14 :6836-6901): the
      *  arrows and Tab move focus once the view tree declined the key.
      *
-     *  SCOPED DELTA from AOSP: the arrows are NOT taken from a focused TEXT
-     *  EDITOR. AOSP's editor consumes them first (ArrowKeyMovementMethod moves
-     *  the caret and only lets the key through at the text's edge), while ours
-     *  is still a stub that consumes nothing, so taking the arrows here would
-     *  yank focus out of a field mid-edit. Tab has no caret meaning and moves
-     *  focus from anywhere. Remove the editor guard once ArrowKeyMovementMethod
-     *  is real.
+     *  A focused TEXT EDITOR consumes the arrows first (TextView.macapkMoveCaret,
+     *  AOSP's ArrowKeyMovementMethod) and only lets one through at the text's
+     *  edge, so an arrow that reaches this point moves focus from a field too,
+     *  as on a device. (Until the caret moved, editors were skipped here: a stub
+     *  that consumed nothing would have lost focus on every arrow.)
      *
      *  ⚠ The whole chain under this was already present and correct and simply
      *  unreachable: `View.focusSearch(int)` returned null unconditionally until
@@ -3473,10 +3471,6 @@ public final class TouchDispatcher {
             android.view.View root = macapkDecor(a);
             if (root == null) return;
             android.view.View focused = root.findFocus();
-            if (keyCode != KeyEvent.KEYCODE_TAB && focused instanceof android.widget.TextView tv
-                    && tv.onCheckIsTextEditor()) {
-                return;
-            }
             if (focused == null) {
                 // AOSP: nothing focused -> restoreDefaultFocus.
                 boolean ok = root.restoreDefaultFocus();
